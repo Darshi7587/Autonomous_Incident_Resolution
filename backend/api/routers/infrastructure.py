@@ -5,10 +5,12 @@ from backend.database.session import get_db
 from backend.database.models import InfrastructureNode
 from backend.integrations.docker.client import DockerClient
 from backend.integrations.prometheus.client import PrometheusClient
+from backend.integrations.kubernetes.client import KubernetesClient
 
 router = APIRouter(prefix="/infrastructure", tags=["Live Infrastructure"])
 docker_client = DockerClient()
 prom_client = PrometheusClient()
+k8s_client = KubernetesClient()
 
 @router.get("/nodes")
 def get_nodes(db: Session = Depends(get_db)):
@@ -44,3 +46,13 @@ async def get_live_metrics():
     """Fetch live Prometheus metrics across host and cluster."""
     metrics = await prom_client.get_system_metrics()
     return metrics
+
+@router.get("/kubernetes/pods")
+def get_k8s_pods(namespace: str = "default"):
+    """Retrieve Kubernetes pods and container crash-loop metrics."""
+    return k8s_client.list_pods(namespace)
+
+@router.get("/kubernetes/nodes")
+def get_k8s_nodes():
+    """Retrieve Kubernetes node pressure diagnostics."""
+    return k8s_client.check_node_pressure()

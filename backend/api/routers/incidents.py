@@ -5,9 +5,11 @@ from sqlalchemy.orm import Session
 from typing import Optional, List
 from backend.database.session import get_db
 from backend.database.models import Incident, Alert, IncidentEvent, RCAReport, RemediationPlan, ExecutionRecord
+from backend.integrations.chaos.simulator import ChaosSimulator
 from backend.api.websocket_hub import ws_hub
 
 router = APIRouter(prefix="/incidents", tags=["Incident Management"])
+chaos_simulator = ChaosSimulator()
 
 @router.get("/")
 def list_incidents(
@@ -205,3 +207,19 @@ async def simulate_incident(
 
     await ws_hub.broadcast("new_incident", {"incident_id": inc_id, "title": title, "severity": "HIGH"})
     return {"status": "SUCCESS", "incident_id": inc_id, "title": title}
+
+@router.get("/chaos/scenarios")
+def list_chaos_scenarios():
+    """Retrieve list of available chaos injection scenarios."""
+    return chaos_simulator.get_supported_scenarios()
+
+@router.post("/chaos/stress-test")
+async def trigger_chaos_stress(scenario: str = "cpu_saturation", duration_seconds: int = 5):
+    """Trigger background chaos stress test."""
+    if scenario == "cpu_saturation":
+        res = await chaos_simulator.inject_cpu_stress(duration_seconds=duration_seconds)
+    elif scenario == "memory_leak":
+        res = await chaos_simulator.inject_memory_leak(target_mb=30, duration_seconds=duration_seconds)
+    else:
+        res = {"scenario": scenario, "status": "SIMULATED"}
+    return res

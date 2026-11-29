@@ -11,6 +11,7 @@ from backend.core.config import settings
 from backend.database.session import init_db, SessionLocal
 from backend.database.models import InfrastructureNode, ServiceDependency, Incident, Alert, IncidentEvent, RemediationPlan, User
 from backend.core.security import hash_password
+from backend.core.telemetry import OpenTelemetryMiddleware
 from backend.api.websocket_hub import ws_hub
 from backend.api.routers import (
     overview,
@@ -142,6 +143,7 @@ app.add_middleware(
     allow_methods=["*"],
     allow_headers=["*"],
 )
+app.add_middleware(OpenTelemetryMiddleware)
 
 app.include_router(overview.router, prefix="/api")
 app.include_router(infrastructure.router, prefix="/api")

@@ -1,0 +1,13 @@
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: nexus-ai-config
+  namespace: nexus-ai
+data:
+  ENVIRONMENT: "production"
+  PORT: "8000"
+  PROMETHEUS_URL: "http://prometheus-server.monitoring.svc.cluster.local:9090"
+  LOKI_URL: "http://loki.monitoring.svc.cluster.local:3100"
+  OTEL_COLLECTOR_URL: "http://otel-collector.monitoring.svc.cluster.local:4318"
+  AUTO_APPROVE_LOW_RISK: "true"
+  REQUIRE_HUMAN_APPROVAL_HIGH_RISK: "true"

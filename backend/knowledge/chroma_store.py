@@ -10,14 +10,25 @@ from backend.core.config import settings
 
 logger = logging.getLogger("nexus.knowledge.chroma")
 
+
 class RobustEmbeddingFunction(EmbeddingFunction):
     """
-    Robust embedding function that uses local deterministic token-hash vectors (384-d)
-    when offline/in sandbox, or sentence-transformers when weights are cached.
-    Ensures zero internet dependency and instant execution.
+    Embedding function for ChromaDB it_runbooks collection.
+    Uses local SentenceTransformer ('all-MiniLM-L6-v2') if cached offline on disk,
+    and seamlessly uses deterministic 384-d n-gram token hashing when model weights are absent.
     """
-    def __init__(self, dim: int = 384):
+    def __init__(self, dim: int = 384, model_name: str = "all-MiniLM-L6-v2"):
         self.dim = dim
+        self.model_name = model_name
+        self._st_model = None
+        hf_cache = os.path.expanduser(f"~/.cache/huggingface/hub/models--sentence-transformers--{model_name}")
+        if os.path.isdir(hf_cache):
+            try:
+                from sentence_transformers import SentenceTransformer
+                self._st_model = SentenceTransformer(model_name, local_files_only=True)
+                logger.info(f"Loaded local cached SentenceTransformer model: {model_name}")
+            except Exception:
+                self._st_model = None
 
     def name(self) -> str:
         return "robust_offline"
@@ -26,11 +37,21 @@ class RobustEmbeddingFunction(EmbeddingFunction):
         return {"dim": self.dim}
 
     def __call__(self, input: Documents) -> Embeddings:
+        if self._st_model is not None:
+            try:
+                vecs = self._st_model.encode(list(input), normalize_embeddings=True)
+                return vecs.tolist()
+            except Exception as e:
+                logger.warning(f"SentenceTransformer encoding failed, using token hashing: {e}")
+
         embeddings = []
         for doc in input:
             vec = np.zeros(self.dim, dtype=np.float32)
-            tokens = doc.lower().split()
-            for token in tokens:
+            text = doc.lower()
+            tokens = text.split()
+            # Unigrams + bigrams for stronger semantic matching
+            features = tokens + [f"{tokens[i]}_{tokens[i+1]}" for i in range(len(tokens) - 1)]
+            for token in features:
                 h = int(hashlib.sha256(token.encode("utf-8")).hexdigest(), 16)
                 idx = h % self.dim
                 sign = 1.0 if ((h >> 8) & 1) else -1.0
@@ -41,42 +62,43 @@ class RobustEmbeddingFunction(EmbeddingFunction):
             embeddings.append(vec.tolist())
         return embeddings
 
+
 DEFAULT_RUNBOOKS = [
     {
         "id": "runbook-cpu-saturation",
         "title": "CPU Resource Contention and Process Starvation",
         "category": "infrastructure",
-        "service_type": "container",
+        "service_type": "host",
         "risk_level": "LOW",
         "content": (
-            "Symptoms: System CPU utilization consistently exceeds dynamic upper boundary (>3 sigma). "
-            "High throttle rates or elevated load averages on worker containers. "
+            "Symptoms: System CPU utilization consistently exceeds dynamic upper boundary (>2.5 sigma). "
+            "High throttle rates or elevated load averages on worker processes or containers. "
             "Remediation Procedure: "
-            "1. Inspect container top threads to isolate CPU spinning processes. "
-            "2. If container CPU is unconstrained or locked in infinite loop, trigger controlled container restart. "
-            "3. If traffic spike is legitimate, scale container replicas or allocate additional CPU quotas. "
-            "Rollback: In the event restart does not stabilize load, revert container configuration and re-route traffic."
+            "1. Inspect top CPU-consuming processes and active stress loops. "
+            "2. Stop runaway compute tasks or trigger controlled container/service reload. "
+            "3. Scale worker replicas if legitimate traffic surge persists. "
+            "Rollback: Restore previous concurrency settings if CPU load remains unstable."
         ),
-        "recommended_action": "restart_container",
-        "verification_criteria": "CPU utilization drops to baseline (< 40%) within 60 seconds post restart."
+        "recommended_action": "stop_stress_task",
+        "verification_criteria": "CPU utilization returns within dynamic baseline envelope (< upper bound) within 30 seconds."
     },
     {
         "id": "runbook-memory-leak-oom",
-        "title": "Memory Leak and Out-Of-Memory (OOM) Killer Mitigation",
+        "title": "Memory Leak and Out-Of-Memory (OOM) Mitigation",
         "category": "application",
         "service_type": "container",
         "risk_level": "MEDIUM",
         "content": (
-            "Symptoms: Monotonic memory growth (working set memory) without GC release. "
-            "Container exit code 137 (OOMKilled) or Linux OOM daemon invocations in dmesg. "
+            "Symptoms: Monotonic working-set memory growth without garbage collection release. "
+            "Container OOM kills (exit code 137) or sustained memory pressure above dynamic baseline. "
             "Remediation Procedure: "
-            "1. Capture heap dump / memory profile snapshot if diagnostic volume is mounted. "
-            "2. Perform graceful container restart to release locked heap and off-heap memory. "
-            "3. Flush transient in-memory Redis session cache to relieve backpressure. "
-            "Rollback: Revert to previous container image version if recent deployment introduced memory leak."
+            "1. Clear transient in-memory buffers and trigger Python/runtime garbage collection via reload_service. "
+            "2. Perform graceful container restart if container memory stays elevated. "
+            "3. Flush expired disk/memory caches. "
+            "Rollback: Revert to previous container image version if a recent deployment introduced a memory leak."
         ),
-        "recommended_action": "restart_container",
-        "verification_criteria": "Container working set memory stabilizes below 60% of configured limit."
+        "recommended_action": "reload_service",
+        "verification_criteria": "Working set memory stabilizes within dynamic baseline envelope."
     },
     {
         "id": "runbook-db-connection-exhaustion",
@@ -85,16 +107,16 @@ DEFAULT_RUNBOOKS = [
         "service_type": "database",
         "risk_level": "HIGH",
         "content": (
-            "Symptoms: Applications log 'FATAL: remaining connection slots are reserved' or timeout errors. "
-            "Active connections metric at 100% capacity. Database query latency escalates exponentially. "
+            "Symptoms: Applications log connection pool exhaustion or timeout errors. "
+            "Active database connections saturate configured limits and query latency spikes. "
             "Remediation Procedure: "
             "1. Identify and terminate orphaned idle-in-transaction connections. "
-            "2. Reload database connection pooler (e.g., PgBouncer) or restart cache layer. "
-            "3. Increment max_connections pool setting temporarily if database memory headroom permits. "
+            "2. Reload connection pooler or restart cache layer. "
+            "3. Increase max_connections temporarily if memory headroom allows. "
             "Rollback: Restore prior pool sizing if connection storm impacts database CPU."
         ),
         "recommended_action": "reload_service",
-        "verification_criteria": "Active database connection pool utilization drops below 75%."
+        "verification_criteria": "Database query latency and connection utilization return to healthy baseline."
     },
     {
         "id": "runbook-api-latency-spike",
@@ -103,42 +125,42 @@ DEFAULT_RUNBOOKS = [
         "service_type": "service",
         "risk_level": "MEDIUM",
         "content": (
-            "Symptoms: HTTP 5xx error rate spikes above baseline; P95 response time exceeds 1500ms. "
+            "Symptoms: HTTP 5xx error rate spikes above baseline; P95 response latency degrades sharply. "
             "Thread pool exhaustion or upstream gateway timeouts (504). "
             "Remediation Procedure: "
-            "1. Verify upstream dependencies via Service Topology graph. "
-            "2. Clear ephemeral caching layer and restart microservice worker pods. "
-            "3. Enable circuit breaker to shed non-essential traffic. "
-            "Rollback: Disable circuit breaker and restore default rate limits."
+            "1. Inspect service dependency graph and OpenTelemetry trace spans for slow downstream hops. "
+            "2. Clear ephemeral disk/app caches and reload affected worker pool. "
+            "3. Restart unhealthy container if latency persists. "
+            "Rollback: Restore prior worker pool configuration and route traffic to standby instances."
         ),
-        "recommended_action": "restart_container",
-        "verification_criteria": "P95 latency returns under 250ms and HTTP 5xx rate drops to 0%."
+        "recommended_action": "reload_service",
+        "verification_criteria": "P95 latency returns within dynamic baseline and HTTP 5xx error rate drops to baseline."
     },
     {
         "id": "runbook-disk-saturation",
-        "title": "Disk Volume Space Saturation and Log Inode Exhaustion",
+        "title": "Disk Volume Space Saturation and Cache Exhaustion",
         "category": "infrastructure",
         "service_type": "host",
         "risk_level": "LOW",
         "content": (
-            "Symptoms: Root or data partition capacity exceeds 90%. Applications fail with 'No space left on device'. "
+            "Symptoms: Root or data partition utilization climbs anomalously toward capacity limits. "
             "Remediation Procedure: "
-            "1. Rotate and compress oversized log files in /var/log. "
-            "2. Execute Docker system prune for dangling images and unreferenced build cache. "
-            "3. Purge temporary core dumps. "
-            "Rollback: Re-mount backup volume or expand block storage partition."
+            "1. Purge expired temporary cache artifacts in workspace cache directories. "
+            "2. Rotate oversized diagnostic logs. "
+            "Rollback: Restore archived logs if needed for forensic audit."
         ),
         "recommended_action": "clear_disk_cache",
-        "verification_criteria": "Free filesystem capacity increases by at least 15%."
+        "verification_criteria": "Disk utilization decreases and free disk capacity improves."
     }
 ]
 
 _shared_chroma_store = None
 
+
 class ChromaKnowledgeStore:
     """
     RAG semantic knowledge store powered by ChromaDB.
-    Maintains runbooks, historical RCA records, and incident troubleshooting documentation.
+    Maintains operational runbooks, historical RCA records, and incident troubleshooting documentation.
     """
     def __init__(self, persist_directory: Optional[str] = None):
         self.persist_dir = persist_directory or settings.CHROMA_PERSIST_DIRECTORY
@@ -147,9 +169,9 @@ class ChromaKnowledgeStore:
             path=self.persist_dir,
             settings=ChromaSettings(anonymized_telemetry=False)
         )
-        self.embedding_function = RobustEmbeddingFunction()
+        self.embedding_function = RobustEmbeddingFunction(model_name=settings.EMBEDDING_MODEL)
         self.collection_name = "it_runbooks"
-        
+
         try:
             self.collection = self.client.get_or_create_collection(
                 name=self.collection_name,
@@ -157,7 +179,7 @@ class ChromaKnowledgeStore:
                 metadata={"description": "IT Operations Runbooks and Incident RCA Knowledge"}
             )
         except Exception as e:
-            logger.warning(f"Recreating ChromaDB collection due to schema/embedding update: {e}")
+            logger.warning(f"Recreating ChromaDB collection due to embedding config update: {e}")
             try:
                 self.client.delete_collection(self.collection_name)
             except Exception:
@@ -170,11 +192,10 @@ class ChromaKnowledgeStore:
         self._seed_default_runbooks()
 
     def _seed_default_runbooks(self):
-        """Seed default enterprise runbooks if collection is fresh."""
+        """Seed baseline operational runbooks only when the collection is empty."""
         try:
-            count = self.collection.count()
-            if count == 0:
-                logger.info("Seeding ChromaDB it_runbooks collection with enterprise operational runbooks...")
+            if self.collection.count() == 0:
+                logger.info("Seeding ChromaDB it_runbooks collection with baseline IT runbooks...")
                 ids = [r["id"] for r in DEFAULT_RUNBOOKS]
                 documents = [f"{r['title']}\n{r['content']}" for r in DEFAULT_RUNBOOKS]
                 metadatas = [
@@ -193,15 +214,62 @@ class ChromaKnowledgeStore:
         except Exception as e:
             logger.error(f"Error seeding ChromaDB: {e}")
 
-    def query_runbooks(self, query_text: str, n_results: int = 3, category: Optional[str] = None) -> List[Dict[str, Any]]:
-        """
-        Perform semantic similarity search over runbooks and historical RCAs.
-        """
+    def list_all_documents(self) -> List[Dict[str, Any]]:
+        """Retrieve all stored runbooks and indexed historical incidents directly from ChromaDB."""
         try:
+            data = self.collection.get(include=["documents", "metadatas"])
+            docs = []
+            for doc_id, doc, meta in zip(data.get("ids", []), data.get("documents", []), data.get("metadatas", [])):
+                meta = meta or {}
+                docs.append({
+                    "id": doc_id,
+                    "title": meta.get("title", doc_id),
+                    "category": meta.get("category", "general"),
+                    "service_type": meta.get("service_type", "service"),
+                    "risk_level": meta.get("risk_level", "MEDIUM"),
+                    "recommended_action": meta.get("recommended_action", "reload_service"),
+                    "verification_criteria": meta.get("verification_criteria", ""),
+                    "content": doc
+                })
+            return docs
+        except Exception as e:
+            logger.error(f"Error listing ChromaDB documents: {e}")
+            return []
+
+    def add_runbook(
+        self,
+        runbook_id: str,
+        title: str,
+        category: str,
+        service_type: str,
+        risk_level: str,
+        content: str,
+        recommended_action: str,
+        verification_criteria: str
+    ) -> Dict[str, Any]:
+        """Add or update a runbook document in ChromaDB."""
+        doc = f"{title}\n{content}"
+        meta = {
+            "title": title,
+            "category": category,
+            "service_type": service_type,
+            "risk_level": risk_level.upper(),
+            "recommended_action": recommended_action,
+            "verification_criteria": verification_criteria
+        }
+        self.collection.upsert(ids=[runbook_id], documents=[doc], metadatas=[meta])
+        return {"id": runbook_id, **meta, "content": doc}
+
+    def query_runbooks(self, query_text: str, n_results: int = 3, category: Optional[str] = None) -> List[Dict[str, Any]]:
+        """Perform semantic similarity search over runbooks and historical RCAs."""
+        try:
+            total = self.collection.count()
+            if total == 0:
+                return []
             where_filter = {"category": category} if category else None
             results = self.collection.query(
                 query_texts=[query_text],
-                n_results=n_results,
+                n_results=min(n_results, total),
                 where=where_filter
             )
 
@@ -213,14 +281,14 @@ class ChromaKnowledgeStore:
                 ids = results["ids"][0]
 
                 for doc_id, doc, meta, dist in zip(ids, docs, metadatas, distances):
-                    similarity = round(1.0 - (dist if dist <= 1.0 else 0.5), 3)
+                    similarity = round(max(0.0, 1.0 - (dist / 2.0)), 3)
                     matched_docs.append({
                         "id": doc_id,
                         "title": meta.get("title", "Runbook"),
                         "category": meta.get("category", "general"),
                         "service_type": meta.get("service_type", "service"),
                         "risk_level": meta.get("risk_level", "MEDIUM"),
-                        "recommended_action": meta.get("recommended_action", "restart_container"),
+                        "recommended_action": meta.get("recommended_action", "reload_service"),
                         "verification_criteria": meta.get("verification_criteria", ""),
                         "similarity_score": similarity,
                         "document": doc
@@ -231,24 +299,25 @@ class ChromaKnowledgeStore:
             return []
 
     def index_historical_incident(self, incident_id: str, title: str, rca_hypothesis: str, resolution_action: str):
-        """Index resolved incidents into ChromaDB to empower self-improving RAG."""
+        """Index verified resolved incidents into ChromaDB for self-improving RAG."""
         try:
-            doc = f"Incident: {title}\nRoot Cause: {rca_hypothesis}\nResolution: {resolution_action}"
-            self.collection.add(
+            doc = f"Historical Incident: {title}\nVerified Root Cause: {rca_hypothesis}\nVerified Resolution: {resolution_action}"
+            self.collection.upsert(
                 ids=[f"historical-{incident_id}"],
                 documents=[doc],
                 metadatas=[{
-                    "title": title,
+                    "title": f"Historical Resolution: {title}",
                     "category": "historical_incident",
                     "service_type": "general",
                     "risk_level": "LOW",
                     "recommended_action": resolution_action,
-                    "verification_criteria": "Historical verified recovery"
+                    "verification_criteria": "Verified baseline recovery from prior incident"
                 }]
             )
             logger.info(f"Indexed historical incident {incident_id} into ChromaDB.")
         except Exception as e:
             logger.error(f"Error indexing historical incident: {e}")
+
 
 def get_chroma_store() -> ChromaKnowledgeStore:
     global _shared_chroma_store

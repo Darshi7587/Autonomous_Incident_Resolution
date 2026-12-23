@@ -1,71 +1,120 @@
 import logging
-from typing import Dict, Any, List
 from datetime import datetime, timezone
 from backend.agents.state import AgentWorkflowState
+from backend.core.llm_client import llm_client
 
 logger = logging.getLogger("nexus.agent.rca")
 
+
 class RootCauseAnalysisAgent:
-    """Agent 6: Root Cause Analysis (RCA) Agent"""
+    """Agent 6: Evidence-Backed Root Cause Analysis (RCA) Agent"""
     def __init__(self):
+        self.agent_id = "agent-6"
         self.name = "Root Cause Analysis Agent"
 
     async def execute(self, state: AgentWorkflowState) -> AgentWorkflowState:
-        logger.info(f"[{self.name}] Synthesizing multi-modal telemetry and logs to formulate evidence-backed RCA...")
+        logger.info(f"[{self.name}] Synthesizing real telemetry, logs, traces, and deployments for RCA...")
         anomalies = state.get("anomaly_findings", [])
         logs = state.get("log_evidence", [])
+        traces = state.get("trace_evidence", [])
         deployments = state.get("recent_deployments", [])
         blast_radius = state.get("blast_radius", [])
         runbooks = state.get("matched_runbooks", [])
+        affected = state.get("affected_resources", [])
 
-        # Gather strictly factual supporting evidence
         supporting_evidence = []
+
         for anom in anomalies:
+            metric = anom.get("metric", "multivariate_vector")
+            val = anom.get("value", anom.get("anomaly_score"))
+            z_info = f" (Z-score={anom.get('z_score')})" if anom.get("z_score") is not None else ""
             supporting_evidence.append({
                 "type": "TELEMETRY_ANOMALY",
-                "evidence": f"Metric '{anom.get('metric', 'multivariate')}' exhibited {anom.get('type')}. Value: {anom.get('value', anom.get('anomaly_score'))}."
+                "evidence": f"Metric '{metric}' flagged via {anom.get('type')}: observed={val}{z_info}."
             })
 
-        for log in logs[:2]:
+        for log in logs[:3]:
             supporting_evidence.append({
-                "type": "LOG_STREAM_EXCEPTION",
-                "evidence": f"Loki stream captured error: {log.get('line')[:150]}"
+                "type": f"LOG_{log.get('source', 'STREAM').upper()}",
+                "evidence": f"[{log.get('container', 'service')}] {str(log.get('line', ''))[:180]}"
             })
+
+        for tr in traces:
+            if int(tr.get("status_code", 200)) >= 500 or float(tr.get("duration_ms", 0)) > 500:
+                supporting_evidence.append({
+                    "type": "DISTRIBUTED_TRACE",
+                    "evidence": f"Span {tr.get('operation')} returned HTTP {tr.get('status_code')} in {tr.get('duration_ms')}ms (trace_id={tr.get('trace_id')})."
+                })
 
         for dep in deployments:
             if dep.get("restart_count", 0) > 0:
                 supporting_evidence.append({
-                    "type": "CONTAINER_CRASH_EVENT",
-                    "evidence": f"Container {dep.get('container')} has restarted {dep.get('restart_count')} times."
+                    "type": "CONTAINER_RESTART_EVENT",
+                    "evidence": f"Container '{dep.get('container')}' recorded {dep.get('restart_count')} restarts (state={dep.get('state')})."
                 })
 
-        # Formulate deterministic evidence-grounded hypothesis
-        primary_resource = state.get("affected_resources", ["Service"])[0]
-        if runbooks:
-            top_runbook = runbooks[0]
-            hypothesis = (
-                f"Root cause identified as {top_runbook.get('title')} on resource '{primary_resource}'. "
-                f"Corroborated by {len(supporting_evidence)} concrete telemetry signals and log traces."
-            )
-        else:
-            hypothesis = (
-                f"Resource contention and service instability observed on '{primary_resource}'. "
-                f"Empirical evidence points to abnormal workload pressure or dependency timeout."
-            )
+        # Also record current instantaneous host snapshot if no anomalies fired on re-investigation
+        if not supporting_evidence and state.get("pre_remediation_metrics"):
+            pm = state["pre_remediation_metrics"]
+            supporting_evidence.append({
+                "type": "LIVE_TELEMETRY_SNAPSHOT",
+                "evidence": (
+                    f"Observed live snapshot: CPU={pm.get('cpu')}%, Memory={pm.get('memory')}%, "
+                    f"Disk={pm.get('disk')}%, P95 Latency={pm.get('latency_ms')}ms."
+                )
+            })
 
-        impact = f"Immediate degradation across {len(blast_radius)} nodes in blast radius ({', '.join(blast_radius[:4])})."
-        confidence = min(0.96, 0.70 + (0.05 * len(supporting_evidence)))
+        # Try real LLM synthesis (Ollama / OpenAI) grounded strictly in supporting_evidence
+        llm_res = await llm_client.synthesize_rca(
+            incident_title=state.get("incident_title", "System Anomaly"),
+            affected_resources=affected,
+            supporting_evidence=supporting_evidence,
+            matched_runbooks=runbooks,
+            blast_radius=blast_radius
+        )
+
+        primary_resource = affected[0] if affected else "monitored host"
+        if llm_res and llm_res.get("hypothesis"):
+            hypothesis = llm_res["hypothesis"]
+            model_used = llm_res["model"]
+        else:
+            model_used = "deterministic-evidence-synthesizer"
+            if runbooks and supporting_evidence:
+                top_rb = runbooks[0]
+                hypothesis = (
+                    f"Evidence indicates '{top_rb.get('title')}' impacting '{primary_resource}'. "
+                    f"Corroborated by {len(supporting_evidence)} verified telemetry/log observations "
+                    f"(primary signal: {supporting_evidence[0]['evidence']})."
+                )
+            elif supporting_evidence:
+                hypothesis = (
+                    f"Observed resource/service anomaly on '{primary_resource}' backed by "
+                    f"{len(supporting_evidence)} verified evidence records: {supporting_evidence[0]['evidence']}"
+                )
+            else:
+                hypothesis = f"Anomaly investigation triggered on '{primary_resource}' with no active error streams."
+
+        impact = (
+            f"Blast radius spans {len(blast_radius)} connected node(s): {', '.join(blast_radius[:6])}."
+            if blast_radius else f"Localized to {primary_resource}."
+        )
+        # Confidence scales empirically with verified evidence count and RAG match
+        rag_boost = 0.08 if runbooks else 0.0
+        confidence = min(0.97, round(0.58 + (0.07 * min(5, len(supporting_evidence))) + rag_boost, 2))
 
         state["rca_hypothesis"] = hypothesis
         state["supporting_evidence"] = supporting_evidence
-        state["rca_confidence"] = round(confidence, 2)
+        state["rca_confidence"] = confidence
         state["impact_assessment"] = impact
+        state["llm_model_used"] = model_used
         state["status"] = "RCA_COMPLETED"
 
         state["agent_logs"].append({
+            "agent_id": self.agent_id,
             "agent": self.name,
             "timestamp": datetime.now(timezone.utc).isoformat(),
             "action": "RCA_FORMULATED",
-            "summary": f"Formulated RCA report with {round(confidence*100)}% confidence backed by {len(supporting_evidence)} verified evidence items."
+            "tool_calls": ["evidence.synthesize", f"llm.{model_used}"],
+            "summary": f"Generated RCA ({round(confidence * 100)}% confidence, {len(supporting_evidence)} real evidence items) via {model_used}."
         })
         return state

@@ -1,5 +1,6 @@
 from typing import TypedDict, List, Dict, Any, Optional
 
+
 class AgentWorkflowState(TypedDict):
     """
     Unified typed state passed across all 13 agents in the LangGraph cognitive workflow.
@@ -16,6 +17,7 @@ class AgentWorkflowState(TypedDict):
     # Telemetry & Evidence (Agents 1, 2, 3, 4)
     discovered_nodes: List[Dict[str, Any]]
     active_metrics: Dict[str, Any]
+    pre_remediation_metrics: Dict[str, Any]
     anomaly_findings: List[Dict[str, Any]]
     log_evidence: List[Dict[str, Any]]
     trace_evidence: List[Dict[str, Any]]
@@ -31,6 +33,7 @@ class AgentWorkflowState(TypedDict):
     supporting_evidence: List[Dict[str, Any]]
     rca_confidence: float
     impact_assessment: str
+    llm_model_used: Optional[str]
 
     # Knowledge & RAG (Agent 7)
     matched_runbooks: List[Dict[str, Any]]

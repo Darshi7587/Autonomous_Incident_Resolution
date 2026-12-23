@@ -1,42 +1,54 @@
 import logging
-from typing import Dict, Any, List
+from collections import deque
 from datetime import datetime, timezone
 from backend.agents.state import AgentWorkflowState
+from backend.database.session import SessionLocal
+from backend.database.models import ServiceDependency
 
 logger = logging.getLogger("nexus.agent.dependency")
+
 
 class ServiceDependencyAgent:
     """Agent 8: Service Dependency & Blast Radius Agent"""
     def __init__(self):
+        self.agent_id = "agent-8"
         self.name = "Service Dependency Agent"
-        # Standard microservices topology graph
-        self.static_graph = {
-            "api-gateway": {"downstream": ["order-service", "auth-service", "payment-service"], "upstream": []},
-            "order-service": {"downstream": ["inventory-service", "nexus-demo-cache-db"], "upstream": ["api-gateway"]},
-            "payment-service": {"downstream": ["nexus-demo-cache-db", "external-stripe-gateway"], "upstream": ["api-gateway"]},
-            "auth-service": {"downstream": ["nexus-demo-cache-db"], "upstream": ["api-gateway"]},
-            "inventory-service": {"downstream": ["nexus-demo-cache-db"], "upstream": ["order-service"]},
-            "nexus-demo-cache-db": {"downstream": [], "upstream": ["order-service", "payment-service", "auth-service", "inventory-service"]}
-        }
 
     async def execute(self, state: AgentWorkflowState) -> AgentWorkflowState:
-        logger.info(f"[{self.name}] Traversing service topology and calculating blast radius...")
+        logger.info(f"[{self.name}] Traversing live database service dependency graph...")
+        graph = {}
+
+        with SessionLocal() as db:
+            deps = db.query(ServiceDependency).all()
+            for dep in deps:
+                graph.setdefault(dep.upstream_service, {"downstream": [], "upstream": []})
+                graph.setdefault(dep.downstream_service, {"downstream": [], "upstream": []})
+                if dep.downstream_service not in graph[dep.upstream_service]["downstream"]:
+                    graph[dep.upstream_service]["downstream"].append(dep.downstream_service)
+                if dep.upstream_service not in graph[dep.downstream_service]["upstream"]:
+                    graph[dep.downstream_service]["upstream"].append(dep.upstream_service)
+
         affected = state.get("affected_resources", [])
         blast_radius = set(affected)
+        queue = deque(affected)
 
-        for resource in affected:
-            node_info = self.static_graph.get(resource)
-            if node_info:
-                # If a database or critical cache fails, all upstreams are within blast radius!
-                blast_radius.update(node_info.get("upstream", []))
-                blast_radius.update(node_info.get("downstream", []))
+        # BFS traversal across upstream callers and downstream dependencies
+        while queue:
+            current = queue.popleft()
+            node_info = graph.get(current, {})
+            for neighbor in node_info.get("upstream", []) + node_info.get("downstream", []):
+                if neighbor not in blast_radius:
+                    blast_radius.add(neighbor)
+                    queue.append(neighbor)
 
-        state["dependency_graph"] = self.static_graph
+        state["dependency_graph"] = graph
         state["blast_radius"] = list(blast_radius)
         state["agent_logs"].append({
+            "agent_id": self.agent_id,
             "agent": self.name,
             "timestamp": datetime.now(timezone.utc).isoformat(),
             "action": "TOPOLOGY_EVALUATED",
-            "summary": f"Identified blast radius of {len(blast_radius)} impacted services."
+            "tool_calls": ["db.query_dependencies", "graph.bfs_blast_radius"],
+            "summary": f"Traversed {len(graph)} service nodes; computed blast radius of {len(blast_radius)} connected resources."
         })
         return state

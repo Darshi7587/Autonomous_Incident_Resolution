@@ -7,8 +7,10 @@ from sqlalchemy.orm import declarative_base, relationship
 
 Base = declarative_base()
 
+
 def generate_uuid() -> str:
     return str(uuid.uuid4())
+
 
 class User(Base):
     __tablename__ = "users"
@@ -19,23 +21,26 @@ class User(Base):
     is_active = Column(Boolean, default=True)
     created_at = Column(DateTime, default=lambda: datetime.now(timezone.utc))
 
+
 class InfrastructureNode(Base):
     __tablename__ = "infrastructure_nodes"
     id = Column(String(36), primary_key=True, default=generate_uuid)
     name = Column(String(128), unique=True, nullable=False, index=True)
-    node_type = Column(String(64), nullable=False)  # host, container, service, database
-    status = Column(String(32), default="ONLINE")  # ONLINE, DEGRADED, OFFLINE
+    node_type = Column(String(64), nullable=False)  # host, container, service, database, integration
+    status = Column(String(32), default="ONLINE")  # ONLINE, DEGRADED, OFFLINE, STANDBY
     ip_address = Column(String(64), nullable=True)
     metadata_json = Column(JSON, default=dict)
     last_seen = Column(DateTime, default=lambda: datetime.now(timezone.utc))
+
 
 class ServiceDependency(Base):
     __tablename__ = "service_dependencies"
     id = Column(String(36), primary_key=True, default=generate_uuid)
     upstream_service = Column(String(128), nullable=False, index=True)
     downstream_service = Column(String(128), nullable=False, index=True)
-    dependency_type = Column(String(64), default="HTTP_API")  # HTTP_API, GRPC, DATABASE, QUEUE
+    dependency_type = Column(String(64), default="HTTP_API")  # HTTP_API, GRPC, DATABASE, QUEUE, VECTOR_STORE
     is_critical = Column(Boolean, default=True)
+
 
 class Alert(Base):
     __tablename__ = "alerts"
@@ -54,6 +59,7 @@ class Alert(Base):
 
     incident = relationship("Incident", back_populates="alerts")
 
+
 class Incident(Base):
     __tablename__ = "incidents"
     id = Column(String(36), primary_key=True, default=generate_uuid)
@@ -65,6 +71,7 @@ class Incident(Base):
     source = Column(String(64), default="AI_ANOMALY_DETECTION")
     affected_resources = Column(JSON, default=list)
     detection_time = Column(DateTime, default=lambda: datetime.now(timezone.utc), index=True)
+    first_alert_time = Column(DateTime, nullable=True)
     resolved_time = Column(DateTime, nullable=True)
     assigned_agent = Column(String(64), default="Incident Correlation Agent")
     rca_summary = Column(Text, nullable=True)
@@ -74,12 +81,14 @@ class Incident(Base):
     events = relationship("IncidentEvent", back_populates="incident", cascade="all, delete-orphan")
     rca_reports = relationship("RCAReport", back_populates="incident", cascade="all, delete-orphan")
     remediation_plans = relationship("RemediationPlan", back_populates="incident", cascade="all, delete-orphan")
+    agent_executions = relationship("AgentExecution", back_populates="incident", cascade="all, delete-orphan")
+
 
 class IncidentEvent(Base):
     __tablename__ = "incident_events"
     id = Column(String(36), primary_key=True, default=generate_uuid)
     incident_id = Column(String(36), ForeignKey("incidents.id", ondelete="CASCADE"), nullable=False)
-    event_type = Column(String(64), nullable=False)  # DETECTED, AGENT_DISPATCHED, RCA_FORMULATED, PLAN_PROPOSED, APPROVED, EXECUTED, VERIFIED, ROLLED_BACK
+    event_type = Column(String(64), nullable=False)
     message = Column(Text, nullable=False)
     agent_name = Column(String(64), nullable=True)
     payload_json = Column(JSON, default=dict)
@@ -87,18 +96,40 @@ class IncidentEvent(Base):
 
     incident = relationship("Incident", back_populates="events")
 
+
+class AgentExecution(Base):
+    __tablename__ = "agent_executions"
+    id = Column(String(36), primary_key=True, default=generate_uuid)
+    agent_id = Column(String(32), nullable=False, index=True)
+    agent_name = Column(String(128), nullable=False)
+    incident_id = Column(String(36), ForeignKey("incidents.id", ondelete="CASCADE"), nullable=True, index=True)
+    status = Column(String(32), default="COMPLETED")  # RUNNING, COMPLETED, FAILED
+    current_task = Column(String(256), nullable=True)
+    input_summary = Column(Text, nullable=True)
+    output_summary = Column(Text, nullable=True)
+    tool_calls_json = Column(JSON, default=list)
+    duration_ms = Column(Float, default=0.0)
+    error_message = Column(Text, nullable=True)
+    started_at = Column(DateTime, default=lambda: datetime.now(timezone.utc), index=True)
+    completed_at = Column(DateTime, nullable=True)
+
+    incident = relationship("Incident", back_populates="agent_executions")
+
+
 class RCAReport(Base):
     __tablename__ = "rca_reports"
     id = Column(String(36), primary_key=True, default=generate_uuid)
     incident_id = Column(String(36), ForeignKey("incidents.id", ondelete="CASCADE"), nullable=False)
     root_cause_hypothesis = Column(Text, nullable=False)
-    supporting_evidence_json = Column(JSON, default=list)  # Telemetry data, log matches, trace spans
+    supporting_evidence_json = Column(JSON, default=list)
     affected_services_json = Column(JSON, default=list)
-    confidence_score = Column(Float, default=0.85)
+    confidence_score = Column(Float, default=0.0)
     impact_assessment = Column(Text, nullable=True)
+    llm_model_used = Column(String(64), nullable=True)
     created_at = Column(DateTime, default=lambda: datetime.now(timezone.utc))
 
     incident = relationship("Incident", back_populates="rca_reports")
+
 
 class RemediationPlan(Base):
     __tablename__ = "remediation_plans"
@@ -111,12 +142,15 @@ class RemediationPlan(Base):
     preconditions = Column(JSON, default=list)
     rollback_procedure = Column(Text, nullable=True)
     verification_criteria = Column(Text, nullable=True)
+    reason = Column(Text, nullable=True)
+    expected_result = Column(Text, nullable=True)
     status = Column(String(32), default="PENDING")  # PENDING, APPROVED, REJECTED, EXECUTED, VERIFIED, FAILED, ROLLED_BACK
     created_at = Column(DateTime, default=lambda: datetime.now(timezone.utc))
 
     incident = relationship("Incident", back_populates="remediation_plans")
     approval_requests = relationship("ApprovalRequest", back_populates="plan", cascade="all, delete-orphan")
     execution_records = relationship("ExecutionRecord", back_populates="plan", cascade="all, delete-orphan")
+
 
 class ApprovalRequest(Base):
     __tablename__ = "approval_requests"
@@ -133,6 +167,7 @@ class ApprovalRequest(Base):
 
     plan = relationship("RemediationPlan", back_populates="approval_requests")
 
+
 class ExecutionRecord(Base):
     __tablename__ = "execution_records"
     id = Column(String(36), primary_key=True, default=generate_uuid)
@@ -145,27 +180,68 @@ class ExecutionRecord(Base):
     stderr = Column(Text, nullable=True)
     duration_ms = Column(Float, default=0.0)
     status = Column(String(32), default="SUCCESS")  # SUCCESS, FAILED, ROLLED_BACK
+    pre_metrics_json = Column(JSON, default=dict)
+    post_metrics_json = Column(JSON, default=dict)
     created_at = Column(DateTime, default=lambda: datetime.now(timezone.utc))
 
     plan = relationship("RemediationPlan", back_populates="execution_records")
+
 
 class AuditLog(Base):
     __tablename__ = "audit_logs"
     id = Column(String(36), primary_key=True, default=generate_uuid)
     timestamp = Column(DateTime, default=lambda: datetime.now(timezone.utc), index=True)
-    actor = Column(String(64), nullable=False)  # User username or AI Agent name
+    actor = Column(String(64), nullable=False)
     action = Column(String(128), nullable=False)
-    target_type = Column(String(64), nullable=False)  # INCIDENT, CONTAINER, RUNBOOK, SYSTEM_CONFIG
+    target_type = Column(String(64), nullable=False)
     target_id = Column(String(128), nullable=True)
     details_json = Column(JSON, default=dict)
     ip_address = Column(String(64), default="127.0.0.1")
 
+
 class IntegrationConfig(Base):
     __tablename__ = "integration_configs"
     id = Column(String(36), primary_key=True, default=generate_uuid)
-    name = Column(String(64), unique=True, nullable=False)  # Prometheus, Loki, Docker, OpenTelemetry, AWS
+    name = Column(String(64), unique=True, nullable=False)
     integration_type = Column(String(64), nullable=False)
     endpoint_url = Column(String(256), nullable=False)
     is_active = Column(Boolean, default=True)
     last_health_check = Column(DateTime, default=lambda: datetime.now(timezone.utc))
-    health_status = Column(String(32), default="UNKNOWN")  # HEALTHY, UNREACHABLE, DEGRADED
+    health_status = Column(String(32), default="UNKNOWN")
+
+
+class MonitoredEndpoint(Base):
+    __tablename__ = "monitored_endpoints"
+    id = Column(String(36), primary_key=True, default=generate_uuid)
+    name = Column(String(128), unique=True, nullable=False)
+    url = Column(String(512), nullable=False)
+    target_type = Column(String(32), default="HTTP")  # HTTP, TCP
+    last_status_code = Column(Integer, nullable=True)
+    last_latency_ms = Column(Float, nullable=True)
+    ssl_days_remaining = Column(Integer, nullable=True)
+    dns_resolved = Column(Boolean, default=True)
+    is_healthy = Column(Boolean, default=True)
+    error_message = Column(Text, nullable=True)
+    last_checked = Column(DateTime, default=lambda: datetime.now(timezone.utc))
+
+
+class TraceSpan(Base):
+    __tablename__ = "trace_spans"
+    id = Column(String(36), primary_key=True, default=generate_uuid)
+    trace_id = Column(String(64), nullable=False, index=True)
+    span_id = Column(String(32), nullable=False)
+    service_name = Column(String(128), nullable=False, index=True)
+    operation = Column(String(256), nullable=False)
+    status_code = Column(Integer, default=200)
+    duration_ms = Column(Float, default=0.0)
+    timestamp = Column(DateTime, default=lambda: datetime.now(timezone.utc), index=True)
+
+
+class DeploymentEvent(Base):
+    __tablename__ = "deployment_events"
+    id = Column(String(36), primary_key=True, default=generate_uuid)
+    service_name = Column(String(128), nullable=False, index=True)
+    version_tag = Column(String(128), nullable=False)
+    change_type = Column(String(64), default="IMAGE_UPDATE")  # IMAGE_UPDATE, CONFIG_CHANGE, CONTAINER_RESTART
+    details = Column(Text, nullable=True)
+    timestamp = Column(DateTime, default=lambda: datetime.now(timezone.utc), index=True)

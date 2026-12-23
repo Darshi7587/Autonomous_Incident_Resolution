@@ -1,18 +1,23 @@
 import asyncio
+import json
 import logging
+import shutil
 from typing import Dict, Any, List, Optional
 from datetime import datetime, timezone
 
 logger = logging.getLogger("nexus.integrations.docker")
 
+
 class DockerClient:
     """
-    Asynchronous wrapper around Docker Engine API using the Docker SDK for Python.
-    Provides infrastructure discovery, live container metrics, logs, and remediation commands.
+    Asynchronous Docker Engine API client.
+    Uses the official Docker SDK for Python when available, and falls back to
+    strictly parameterized Docker CLI subprocess commands if the Python SDK is absent.
     """
     def __init__(self, base_url: Optional[str] = None):
         self.base_url = base_url
         self._client = None
+        self._cli_path = shutil.which("docker")
         self._init_client()
 
     def _init_client(self):
@@ -23,128 +28,192 @@ class DockerClient:
             else:
                 self._client = docker.from_env()
         except Exception as e:
-            logger.warning(f"Docker client initialization failed: {e}. Docker features will report offline.")
+            logger.debug(f"Docker Python SDK unavailable ({e}); CLI fallback available: {bool(self._cli_path)}")
             self._client = None
 
-    def _is_available(self) -> bool:
-        if self._client is None:
-            self._init_client()
-        return self._client is not None
+    async def _run_cli(self, *args: str, timeout: int = 10) -> Dict[str, Any]:
+        """Run a parameterized docker CLI command without shell expansion."""
+        if not self._cli_path:
+            return {"ok": False, "stdout": "", "stderr": "docker CLI not found"}
+        try:
+            proc = await asyncio.create_subprocess_exec(
+                self._cli_path, *args,
+                stdout=asyncio.subprocess.PIPE,
+                stderr=asyncio.subprocess.PIPE
+            )
+            stdout_b, stderr_b = await asyncio.wait_for(proc.communicate(), timeout=timeout)
+            return {
+                "ok": proc.returncode == 0,
+                "code": proc.returncode,
+                "stdout": stdout_b.decode("utf-8", errors="replace").strip(),
+                "stderr": stderr_b.decode("utf-8", errors="replace").strip()
+            }
+        except Exception as e:
+            return {"ok": False, "code": -1, "stdout": "", "stderr": str(e)}
 
     async def ping(self) -> bool:
         """Check if Docker Daemon is running and responsive."""
-        if not self._is_available():
-            return False
-        loop = asyncio.get_running_loop()
-        try:
-            return await loop.run_in_executor(None, self._client.ping)
-        except Exception as e:
-            logger.debug(f"Docker ping failed: {e}")
-            return False
+        if self._client is not None:
+            loop = asyncio.get_running_loop()
+            try:
+                return bool(await loop.run_in_executor(None, self._client.ping))
+            except Exception:
+                pass
+        res = await self._run_cli("info", "--format", "{{.ServerVersion}}", timeout=4)
+        return res["ok"] and bool(res["stdout"])
 
     async def list_containers(self, all_containers: bool = True) -> List[Dict[str, Any]]:
-        """Discover connected containers and their current state."""
-        if not self._is_available():
+        """Discover connected containers and their live status."""
+        if self._client is not None:
+            loop = asyncio.get_running_loop()
+            try:
+                containers = await loop.run_in_executor(
+                    None, lambda: self._client.containers.list(all=all_containers)
+                )
+                discovered = []
+                for c in containers:
+                    discovered.append({
+                        "id": c.id[:12],
+                        "name": c.name,
+                        "image": c.image.tags[0] if c.image.tags else c.image.short_id,
+                        "status": c.status,
+                        "state": c.attrs.get("State", {}).get("Status", "unknown"),
+                        "created": c.attrs.get("Created"),
+                        "restart_count": c.attrs.get("RestartCount", 0),
+                        "ports": c.attrs.get("NetworkSettings", {}).get("Ports", {}),
+                        "health": c.attrs.get("State", {}).get("Health", {}).get("Status", "none")
+                    })
+                return discovered
+            except Exception as e:
+                logger.debug(f"Docker SDK list_containers failed: {e}")
+
+        # CLI fallback
+        args = ["ps", "--format", "{{json .}}"]
+        if all_containers:
+            args.insert(1, "-a")
+        res = await self._run_cli(*args, timeout=6)
+        if not res["ok"] or not res["stdout"]:
             return []
-        loop = asyncio.get_running_loop()
-        try:
-            containers = await loop.run_in_executor(
-                None, lambda: self._client.containers.list(all=all_containers)
-            )
-            discovered = []
-            for c in containers:
+
+        discovered = []
+        for line in res["stdout"].splitlines():
+            try:
+                item = json.loads(line)
                 discovered.append({
-                    "id": c.id[:12],
-                    "name": c.name,
-                    "image": c.image.tags[0] if c.image.tags else c.image.short_id,
-                    "status": c.status,
-                    "state": c.attrs.get("State", {}).get("Status", "unknown"),
-                    "created": c.attrs.get("Created"),
-                    "restart_count": c.attrs.get("RestartCount", 0),
-                    "ports": c.attrs.get("NetworkSettings", {}).get("Ports", {}),
-                    "health": c.attrs.get("State", {}).get("Health", {}).get("Status", "none")
+                    "id": item.get("ID", "")[:12],
+                    "name": item.get("Names", ""),
+                    "image": item.get("Image", ""),
+                    "status": item.get("Status", "").lower(),
+                    "state": item.get("State", "unknown"),
+                    "created": item.get("CreatedAt"),
+                    "restart_count": 0,
+                    "ports": {item.get("Ports", ""): []} if item.get("Ports") else {},
+                    "health": "none"
                 })
-            return discovered
-        except Exception as e:
-            logger.error(f"Error listing Docker containers: {e}")
-            return []
+            except Exception:
+                continue
+        return discovered
 
     async def get_container_stats(self, container_name_or_id: str) -> Dict[str, Any]:
-        """Fetch instantaneous CPU and memory metrics for a container."""
-        if not self._is_available():
-            return {"error": "Docker client unavailable"}
-        loop = asyncio.get_running_loop()
+        """Fetch real instantaneous CPU and memory metrics for a container."""
+        if self._client is not None:
+            loop = asyncio.get_running_loop()
+            try:
+                container = await loop.run_in_executor(
+                    None, lambda: self._client.containers.get(container_name_or_id)
+                )
+                raw_stats = await loop.run_in_executor(
+                    None, lambda: container.stats(stream=False)
+                )
+                cpu_delta = raw_stats.get("cpu_stats", {}).get("cpu_usage", {}).get("total_usage", 0) - \
+                            raw_stats.get("precpu_stats", {}).get("cpu_usage", {}).get("total_usage", 0)
+                system_delta = raw_stats.get("cpu_stats", {}).get("system_cpu_usage", 0) - \
+                               raw_stats.get("precpu_stats", {}).get("system_cpu_usage", 0)
+                online_cpus = raw_stats.get("cpu_stats", {}).get("online_cpus", 1) or 1
+                cpu_percent = 0.0
+                if system_delta > 0 and cpu_delta > 0:
+                    cpu_percent = (cpu_delta / system_delta) * online_cpus * 100.0
+
+                mem_usage = raw_stats.get("memory_stats", {}).get("usage", 0)
+                mem_limit = raw_stats.get("memory_stats", {}).get("limit", 1) or 1
+                mem_percent = (mem_usage / mem_limit) * 100.0
+
+                return {
+                    "container_id": container.id[:12],
+                    "container_name": container.name,
+                    "status": container.status,
+                    "cpu_percent": round(cpu_percent, 2),
+                    "memory_usage_mb": round(mem_usage / (1024 * 1024), 2),
+                    "memory_limit_mb": round(mem_limit / (1024 * 1024), 2),
+                    "memory_percent": round(mem_percent, 2),
+                }
+            except Exception as e:
+                logger.debug(f"Docker SDK stats failed for {container_name_or_id}: {e}")
+
+        res = await self._run_cli("stats", "--no-stream", "--format", "{{json .}}", container_name_or_id, timeout=8)
+        if not res["ok"] or not res["stdout"]:
+            return {"error": res["stderr"] or "Docker daemon offline or container not found", "container": container_name_or_id}
         try:
-            container = await loop.run_in_executor(
-                None, lambda: self._client.containers.get(container_name_or_id)
-            )
-            raw_stats = await loop.run_in_executor(
-                None, lambda: container.stats(stream=False)
-            )
-            # Calculate CPU percentage
-            cpu_delta = raw_stats.get("cpu_stats", {}).get("cpu_usage", {}).get("total_usage", 0) - \
-                        raw_stats.get("precpu_stats", {}).get("cpu_usage", {}).get("total_usage", 0)
-            system_delta = raw_stats.get("cpu_stats", {}).get("system_cpu_usage", 0) - \
-                           raw_stats.get("precpu_stats", {}).get("system_cpu_usage", 0)
-            online_cpus = raw_stats.get("cpu_stats", {}).get("online_cpus", 1) or 1
-            cpu_percent = 0.0
-            if system_delta > 0 and cpu_delta > 0:
-                cpu_percent = (cpu_delta / system_delta) * online_cpus * 100.0
-
-            # Calculate Memory
-            mem_usage = raw_stats.get("memory_stats", {}).get("usage", 0)
-            mem_limit = raw_stats.get("memory_stats", {}).get("limit", 1) or 1
-            mem_percent = (mem_usage / mem_limit) * 100.0
-
+            item = json.loads(res["stdout"].splitlines()[0])
+            cpu_str = str(item.get("CPUPerc", "0%")).replace("%", "").strip()
+            mem_str = str(item.get("MemPerc", "0%")).replace("%", "").strip()
             return {
-                "container_id": container.id[:12],
-                "container_name": container.name,
-                "status": container.status,
-                "cpu_percent": round(cpu_percent, 2),
-                "memory_usage_mb": round(mem_usage / (1024 * 1024), 2),
-                "memory_limit_mb": round(mem_limit / (1024 * 1024), 2),
-                "memory_percent": round(mem_percent, 2),
+                "container_id": item.get("ID", container_name_or_id)[:12],
+                "container_name": item.get("Name", container_name_or_id),
+                "status": "running",
+                "cpu_percent": float(cpu_str or 0.0),
+                "memory_percent": float(mem_str or 0.0),
+                "memory_usage_raw": item.get("MemUsage", "")
             }
         except Exception as e:
-            logger.error(f"Error fetching stats for {container_name_or_id}: {e}")
             return {"error": str(e), "container": container_name_or_id}
 
     async def get_container_logs(self, container_name_or_id: str, tail: int = 100) -> str:
-        """Fetch latest stderr/stdout logs from a container."""
-        if not self._is_available():
-            return "Docker client unavailable"
-        loop = asyncio.get_running_loop()
-        try:
-            container = await loop.run_in_executor(
-                None, lambda: self._client.containers.get(container_name_or_id)
-            )
-            logs = await loop.run_in_executor(
-                None, lambda: container.logs(tail=tail).decode("utf-8", errors="replace")
-            )
-            return logs
-        except Exception as e:
-            logger.error(f"Error fetching container logs: {e}")
-            return f"Error fetching logs: {e}"
+        """Fetch real stderr/stdout logs from a container."""
+        if self._client is not None:
+            loop = asyncio.get_running_loop()
+            try:
+                container = await loop.run_in_executor(
+                    None, lambda: self._client.containers.get(container_name_or_id)
+                )
+                logs = await loop.run_in_executor(
+                    None, lambda: container.logs(tail=tail).decode("utf-8", errors="replace")
+                )
+                return logs
+            except Exception as e:
+                logger.debug(f"Docker SDK logs failed: {e}")
+
+        res = await self._run_cli("logs", "--tail", str(tail), container_name_or_id, timeout=8)
+        if res["ok"]:
+            return res["stdout"] or res["stderr"]
+        return f"Docker logs unavailable: {res['stderr']}"
 
     async def restart_container(self, container_name_or_id: str, timeout: int = 10) -> Dict[str, Any]:
-        """Safely restart a container as part of remediation."""
-        if not self._is_available():
-            return {"success": False, "error": "Docker client unavailable"}
-        loop = asyncio.get_running_loop()
-        try:
-            container = await loop.run_in_executor(
-                None, lambda: self._client.containers.get(container_name_or_id)
-            )
-            await loop.run_in_executor(
-                None, lambda: container.restart(timeout=timeout)
-            )
-            return {
-                "success": True,
-                "container": container_name_or_id,
-                "status": container.status,
-                "action": "restart",
-                "timestamp": datetime.now(timezone.utc).isoformat()
-            }
-        except Exception as e:
-            logger.error(f"Error restarting container {container_name_or_id}: {e}")
-            return {"success": False, "error": str(e), "container": container_name_or_id}
+        """Safely restart a real container as part of remediation."""
+        if self._client is not None:
+            loop = asyncio.get_running_loop()
+            try:
+                container = await loop.run_in_executor(
+                    None, lambda: self._client.containers.get(container_name_or_id)
+                )
+                await loop.run_in_executor(
+                    None, lambda: container.restart(timeout=timeout)
+                )
+                return {
+                    "success": True,
+                    "container": container_name_or_id,
+                    "status": container.status,
+                    "action": "restart",
+                    "timestamp": datetime.now(timezone.utc).isoformat()
+                }
+            except Exception as e:
+                logger.debug(f"Docker SDK restart failed: {e}")
+
+        res = await self._run_cli("restart", "-t", str(timeout), container_name_or_id, timeout=timeout + 10)
+        return {
+            "success": res["ok"],
+            "container": container_name_or_id,
+            "action": "restart",
+            "error": None if res["ok"] else (res["stderr"] or "Failed to restart container"),
+            "timestamp": datetime.now(timezone.utc).isoformat()
+        }

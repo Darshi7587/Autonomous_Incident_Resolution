@@ -65,6 +65,10 @@ class LokiClient:
 
     async def search_errors(self, service: Optional[str] = None, container: Optional[str] = None, window_seconds: int = 3600) -> List[Dict[str, Any]]:
         """Specialized search for error and exception logs."""
+        health = await self.check_health()
+        if not health.get("connected"):
+            return []
+
         query_parts = []
         if container:
             query_parts.append(f'container=~".*{container}.*"')
@@ -81,7 +85,7 @@ class LokiClient:
     async def check_health(self) -> Dict[str, Any]:
         """Verify Loki server connectivity."""
         url = f"{self.base_url}/ready"
-        async with httpx.AsyncClient(timeout=3.0) as client:
+        async with httpx.AsyncClient(timeout=1.5) as client:
             try:
                 response = await client.get(url)
                 is_ready = response.status_code == 200

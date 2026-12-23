@@ -70,7 +70,7 @@ class PrometheusClient:
     async def check_health(self) -> Dict[str, Any]:
         """Verify connectivity to Prometheus."""
         url = f"{self.base_url}/-/healthy"
-        async with httpx.AsyncClient(timeout=3.0) as client:
+        async with httpx.AsyncClient(timeout=1.5) as client:
             try:
                 response = await client.get(url)
                 is_healthy = response.status_code == 200
@@ -80,9 +80,14 @@ class PrometheusClient:
 
     async def get_system_metrics(self) -> Dict[str, Any]:
         """
-        Gathers comprehensive telemetry across host and containers.
+        Gathers comprehensive telemetry across host and containers concurrently.
         Queries CPU, Memory, Disk, Network, and application metrics.
         """
+        import asyncio
+        health = await self.check_health()
+        if not health.get("connected"):
+            return {}
+
         queries = {
             "host_cpu_utilization": "100 - (avg(irate(node_cpu_seconds_total{mode='idle'}[1m])) * 100)",
             "host_memory_utilization": "(1 - (node_memory_MemAvailable_bytes / node_memory_MemTotal_bytes)) * 100",
@@ -93,8 +98,6 @@ class PrometheusClient:
             "http_latency_p95": "histogram_quantile(0.95, sum(rate(http_request_duration_seconds_bucket[1m])) by (le))"
         }
 
-        results = {}
-        for metric_name, query_str in queries.items():
-            res = await self.query(query_str)
-            results[metric_name] = res.get("result", [])
-        return results
+        keys = list(queries.keys())
+        responses = await asyncio.gather(*(self.query(queries[k]) for k in keys))
+        return {k: resp.get("result", []) for k, resp in zip(keys, responses)}

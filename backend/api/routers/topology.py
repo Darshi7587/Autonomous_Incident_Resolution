@@ -1,15 +1,17 @@
-from fastapi import APIRouter, Depends
+from fastapi import APIRouter, Depends, Body, HTTPException
 from sqlalchemy.orm import Session
 from backend.database.session import get_db
-from backend.database.models import Incident
+from backend.database.models import Incident, InfrastructureNode, ServiceDependency
+from backend.monitoring.collector import telemetry_collector
 
 router = APIRouter(prefix="/topology", tags=["Service Dependency Topology"])
+
 
 @router.get("/")
 def get_topology(db: Session = Depends(get_db)):
     """
-    Returns graph nodes and edges pre-formatted for React Flow rendering.
-    Highlights nodes that are currently within the blast radius of active incidents.
+    Build real service dependency graph dynamically from InfrastructureNode and ServiceDependency tables.
+    Highlights nodes impacted by active incidents.
     """
     active_incidents = db.query(Incident).filter(
         Incident.status.notin_(["RESOLVED", "ROLLED_BACK"])
@@ -19,81 +21,89 @@ def get_topology(db: Session = Depends(get_db)):
         for res in (inc.affected_resources or []):
             affected_nodes.add(res)
 
-    nodes = [
-        {
-            "id": "api-gateway",
-            "type": "customServiceNode",
+    db_nodes = db.query(InfrastructureNode).all()
+    db_deps = db.query(ServiceDependency).all()
+    history = telemetry_collector.get_history(limit=1)
+    latest_snap = history[0] if history else {}
+
+    # Compute hierarchical layer positions based on dependency depth
+    in_degree = {n.name: 0 for n in db_nodes}
+    for dep in db_deps:
+        if dep.downstream_service in in_degree:
+            in_degree[dep.downstream_service] += 1
+
+    # Ensure any service referenced in dependencies is represented
+    known_names = {n.name for n in db_nodes}
+    for dep in db_deps:
+        if dep.upstream_service not in known_names:
+            known_names.add(dep.upstream_service)
+            in_degree[dep.upstream_service] = 0
+        if dep.downstream_service not in known_names:
+            known_names.add(dep.downstream_service)
+            in_degree[dep.downstream_service] = 1
+
+    tier_counters = {}
+    node_map = {n.name: n for n in db_nodes}
+    nodes = []
+
+    for name in sorted(known_names):
+        node_obj = node_map.get(name)
+        tier = min(3, in_degree.get(name, 0))
+        col_idx = tier_counters.get(tier, 0)
+        tier_counters[tier] = col_idx + 1
+
+        node_status = "CRITICAL" if name in affected_nodes else (node_obj.status if node_obj else "ONLINE")
+        node_type = node_obj.node_type if node_obj else "service"
+        meta = (node_obj.metadata_json or {}) if node_obj else {}
+
+        nodes.append({
+            "id": name,
+            "type": "default",
             "data": {
-                "label": "API Gateway",
-                "service": "api-gateway",
-                "type": "gateway",
-                "status": "AFFECTED" if "api-gateway" in affected_nodes else "HEALTHY",
-                "traffic_rps": 1250,
-                "latency_ms": 28.4
+                "label": f"{name} ({node_type})",
+                "service": name,
+                "node_type": node_type,
+                "status": node_status,
+                "ip_address": node_obj.ip_address if node_obj else None,
+                "cpu_percent": meta.get("cpu_percent", latest_snap.get("cpu") if node_type == "host" else None),
+                "latency_ms": latest_snap.get("latency", 0.0) if "backend" in name else None
             },
-            "position": {"x": 250, "y": 50}
-        },
-        {
-            "id": "nexus-demo-order-service",
-            "type": "customServiceNode",
-            "data": {
-                "label": "Order Service",
-                "service": "nexus-demo-order-service",
-                "type": "microservice",
-                "status": "CRITICAL" if "nexus-demo-order-service" in affected_nodes else "HEALTHY",
-                "traffic_rps": 480,
-                "latency_ms": 142.0
-            },
-            "position": {"x": 100, "y": 200}
-        },
-        {
-            "id": "auth-service",
-            "type": "customServiceNode",
-            "data": {
-                "label": "Auth Service",
-                "service": "auth-service",
-                "type": "microservice",
-                "status": "AFFECTED" if "auth-service" in affected_nodes else "HEALTHY",
-                "traffic_rps": 320,
-                "latency_ms": 15.2
-            },
-            "position": {"x": 400, "y": 200}
-        },
-        {
-            "id": "inventory-service",
-            "type": "customServiceNode",
-            "data": {
-                "label": "Inventory Service",
-                "service": "inventory-service",
-                "type": "microservice",
-                "status": "HEALTHY",
-                "traffic_rps": 210,
-                "latency_ms": 32.1
-            },
-            "position": {"x": 100, "y": 350}
-        },
-        {
-            "id": "nexus-demo-cache-db",
-            "type": "customServiceNode",
-            "data": {
-                "label": "Redis Cache Cluster",
-                "service": "nexus-demo-cache-db",
-                "type": "database",
-                "status": "AFFECTED" if "nexus-demo-cache-db" in affected_nodes else "HEALTHY",
-                "traffic_rps": 3200,
-                "latency_ms": 2.1
-            },
-            "position": {"x": 300, "y": 480}
-        }
-    ]
+            "position": {"x": 80 + (col_idx * 250), "y": 60 + (tier * 140)}
+        })
 
     edges = [
-        {"id": "e-gw-order", "source": "api-gateway", "target": "nexus-demo-order-service", "animated": True},
-        {"id": "e-gw-auth", "source": "api-gateway", "target": "auth-service", "animated": True},
-        {"id": "e-order-inv", "source": "nexus-demo-order-service", "target": "inventory-service", "animated": True},
-        {"id": "e-order-cache", "source": "nexus-demo-order-service", "target": "nexus-demo-cache-db", "animated": True},
-        {"id": "e-auth-cache", "source": "auth-service", "target": "nexus-demo-cache-db", "animated": True},
-        {"id": "e-inv-cache", "source": "inventory-service", "target": "nexus-demo-cache-db", "animated": True}
+        {
+            "id": f"e-{dep.id}",
+            "source": dep.upstream_service,
+            "target": dep.downstream_service,
+            "label": dep.dependency_type,
+            "animated": dep.upstream_service in affected_nodes or dep.downstream_service in affected_nodes
+        }
+        for dep in db_deps
     ]
 
     return {"nodes": nodes, "edges": edges}
+
+
+@router.post("/dependencies")
+def add_dependency(
+    upstream_service: str = Body(..., embed=True),
+    downstream_service: str = Body(..., embed=True),
+    dependency_type: str = Body(default="HTTP_API", embed=True),
+    is_critical: bool = Body(default=True, embed=True),
+    db: Session = Depends(get_db)
+):
+    """Register a real directed dependency edge between two services/nodes."""
+    if upstream_service == downstream_service:
+        raise HTTPException(status_code=400, detail="Upstream and downstream cannot be identical")
+
+    dep = ServiceDependency(
+        upstream_service=upstream_service,
+        downstream_service=downstream_service,
+        dependency_type=dependency_type,
+        is_critical=is_critical
+    )
+    db.add(dep)
+    db.commit()
+    db.refresh(dep)
+    return {"id": dep.id, "upstream_service": dep.upstream_service, "downstream_service": dep.downstream_service}

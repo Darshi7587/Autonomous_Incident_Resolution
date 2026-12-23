@@ -1,17 +1,21 @@
-import os
-import asyncio
 import logging
 from contextlib import asynccontextmanager
 from datetime import datetime, timezone
 from fastapi import FastAPI, WebSocket, WebSocketDisconnect
+from fastapi.responses import PlainTextResponse
 from fastapi.middleware.cors import CORSMiddleware
-from sqlalchemy.orm import Session
 
 from backend.core.config import settings
-from backend.database.session import init_db, SessionLocal
-from backend.database.models import InfrastructureNode, ServiceDependency, Incident, Alert, IncidentEvent, RemediationPlan, User
 from backend.core.security import hash_password
-from backend.core.telemetry import OpenTelemetryMiddleware
+from backend.core.telemetry import OpenTelemetryMiddleware, live_telemetry_store
+from backend.core.rate_limiter import RateLimitMiddleware
+from backend.database.session import init_db, SessionLocal
+from backend.database.models import (
+    InfrastructureNode, ServiceDependency, User, MonitoredEndpoint, Incident
+)
+from backend.monitoring.collector import telemetry_collector
+from backend.monitoring.log_buffer import real_log_buffer
+from backend.monitoring.monitor_loop import monitor_loop
 from backend.api.websocket_hub import ws_hub
 from backend.api.routers import (
     overview,
@@ -31,108 +35,99 @@ logging.basicConfig(
     level=logging.INFO,
     format="%(asctime)s [%(levelname)s] %(name)s: %(message)s"
 )
+logging.getLogger().addHandler(real_log_buffer)
 logger = logging.getLogger("nexus.main")
 
-def seed_initial_data():
-    """Seeds default infrastructure inventory and sample incident if database is clean."""
-    with SessionLocal() as session:
-        node = session.query(InfrastructureNode).first()
-        if not node:
-            logger.info("Seeding initial infrastructure inventory and topology...")
-            nodes = [
-                InfrastructureNode(name="nexus-host-primary", node_type="host", status="ONLINE", ip_address="192.168.1.10"),
-                InfrastructureNode(name="api-gateway", node_type="service", status="ONLINE", ip_address="172.20.0.2"),
-                InfrastructureNode(name="nexus-demo-order-service", node_type="container", status="ONLINE", ip_address="172.20.0.3"),
-                InfrastructureNode(name="auth-service", node_type="service", status="ONLINE", ip_address="172.20.0.4"),
-                InfrastructureNode(name="nexus-demo-cache-db", node_type="database", status="ONLINE", ip_address="172.20.0.5")
-            ]
-            session.add_all(nodes)
 
-            deps = [
-                ServiceDependency(upstream_service="api-gateway", downstream_service="nexus-demo-order-service"),
-                ServiceDependency(upstream_service="api-gateway", downstream_service="auth-service"),
-                ServiceDependency(upstream_service="nexus-demo-order-service", downstream_service="nexus-demo-cache-db")
-            ]
-            session.add_all(deps)
-
-            # Seed Initial Admin & Operator
-            admin_user = User(
-                username="admin",
-                hashed_password=hash_password("nexus_admin_2026"),
+def initialize_real_infrastructure():
+    """
+    Bootstrap default RBAC accounts and discover real local host & active service topology.
+    Does NOT fabricate fake incidents or dummy infrastructure nodes.
+    """
+    with SessionLocal() as db:
+        # 1. Ensure RBAC users exist
+        if not db.query(User).filter(User.username == settings.DEFAULT_ADMIN_USER).first():
+            db.add(User(
+                username=settings.DEFAULT_ADMIN_USER,
+                hashed_password=hash_password(settings.DEFAULT_ADMIN_PASSWORD),
                 role="admin"
-            )
-            op_user = User(
-                username="operator",
-                hashed_password=hash_password("operator_pass_2026"),
+            ))
+        if not db.query(User).filter(User.username == settings.DEFAULT_OPERATOR_USER).first():
+            db.add(User(
+                username=settings.DEFAULT_OPERATOR_USER,
+                hashed_password=hash_password(settings.DEFAULT_OPERATOR_PASSWORD),
                 role="operator"
-            )
-            session.add_all([admin_user, op_user])
+            ))
 
-            demo_inc_id = "inc-seed-001"
-            inc = Incident(
-                id=demo_inc_id,
-                title="P95 Latency Spike and Thread Contention on Order Service",
-                description="Prometheus PromQL rate detected 4.2x standard deviation spike on nexus-demo-order-service.",
-                severity="HIGH",
-                priority="P2",
-                status="AWAITING_APPROVAL",
-                source="Statistical Anomaly Detector",
-                affected_resources=["nexus-demo-order-service", "nexus-demo-cache-db"],
-                detection_time=datetime.now(timezone.utc),
-                assigned_agent="Remediation Planning Agent",
-                confidence_score=0.92
-            )
-            session.add(inc)
+        # 2. Discover Real Host Node
+        host_info = telemetry_collector.get_host_identity()
+        host_name = host_info["hostname"]
 
-            alert = Alert(
-                fingerprint="fp-order-cpu-01",
-                incident_id=demo_inc_id,
-                title="High CPU and P95 Response Latency",
-                severity="HIGH",
-                metric_name="http_request_duration_seconds_bucket",
-                current_value=1450.0,
-                baseline_value=120.0,
-                anomaly_score=0.88,
-                source="Prometheus",
-                status="ACTIVE"
-            )
-            session.add(alert)
+        real_nodes = [
+            (host_name, "host", "ONLINE", host_info["ip_address"], host_info),
+            ("nexus-ai-backend", "service", "ONLINE", "127.0.0.1", {"port": settings.PORT, "framework": "FastAPI"}),
+            ("chromadb-vector-store", "database", "ONLINE", "127.0.0.1", {"collection": "it_runbooks"}),
+            ("relational-db-store", "database", "ONLINE", "127.0.0.1", {"url_scheme": settings.DATABASE_URL.split(":")[0]})
+        ]
 
-            event = IncidentEvent(
-                incident_id=demo_inc_id,
-                event_type="RCA_COMPLETED",
-                message="Agent 6 formulated root cause: Process thread contention. Agent 11 generated restart plan.",
-                agent_name="Root Cause Analysis Agent"
-            )
-            session.add(event)
+        for name, ntype, status, ip, meta in real_nodes:
+            existing = db.query(InfrastructureNode).filter(InfrastructureNode.name == name).first()
+            if not existing:
+                db.add(InfrastructureNode(
+                    name=name,
+                    node_type=ntype,
+                    status=status,
+                    ip_address=ip,
+                    metadata_json=meta,
+                    last_seen=datetime.now(timezone.utc)
+                ))
+            else:
+                existing.status = status
+                existing.ip_address = ip
+                existing.metadata_json = meta
+                existing.last_seen = datetime.now(timezone.utc)
 
-            plan = RemediationPlan(
-                incident_id=demo_inc_id,
-                action_name="restart_container",
-                target_resource="nexus-demo-order-service",
-                risk_level="MEDIUM",
-                preconditions=["Verify container is responsive to SIGTERM", "Capture thread dump"],
-                rollback_procedure="Revert to previous container deployment if health probe fails",
-                verification_criteria="P95 latency drops below 250ms within 60s post-restart.",
-                status="PENDING"
-            )
-            session.add(plan)
+        # 3. Register real runtime service dependencies if none exist
+        if db.query(ServiceDependency).count() == 0:
+            real_deps = [
+                ServiceDependency(upstream_service="nexus-ai-backend", downstream_service="chromadb-vector-store", dependency_type="VECTOR_STORE", is_critical=True),
+                ServiceDependency(upstream_service="nexus-ai-backend", downstream_service="relational-db-store", dependency_type="DATABASE", is_critical=True),
+                ServiceDependency(upstream_service="nexus-ai-backend", downstream_service=host_name, dependency_type="HOST_RUNTIME", is_critical=True)
+            ]
+            db.add_all(real_deps)
 
-            session.commit()
-            logger.info("Database initialized and seeded with baseline topology and demo incident.")
+        # 4. Register self health probe endpoint if none exist
+        if db.query(MonitoredEndpoint).count() == 0:
+            db.add(MonitoredEndpoint(
+                name="NEXUS AI Core API",
+                url=f"http://127.0.0.1:{settings.PORT}/health",
+                target_type="HTTP",
+                is_healthy=True
+            ))
+
+        db.commit()
+        logger.info(f"Real infrastructure discovery initialized for host '{host_name}' ({host_info['ip_address']}).")
+
+
+# Backwards-compatible alias for test suites
+seed_initial_data = initialize_real_infrastructure
+
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     logger.info("Initializing NEXUS AI Operational Core...")
     init_db()
-    seed_initial_data()
+    initialize_real_infrastructure()
+    await monitor_loop.start()
     yield
+    await monitor_loop.stop()
     logger.info("Shutting down NEXUS AI Operational Core...")
+
 
 app = FastAPI(
     title="NEXUS AI - Autonomous IT Operations Platform",
     description="Enterprise-grade autonomous IT incident detection, multi-agent investigation, remediation, and verification.",
-    version="2.0.0",
+    version="2.1.0",
     lifespan=lifespan
 )
 
@@ -144,6 +139,7 @@ app.add_middleware(
     allow_headers=["*"],
 )
 app.add_middleware(OpenTelemetryMiddleware)
+app.add_middleware(RateLimitMiddleware)
 
 app.include_router(overview.router, prefix="/api")
 app.include_router(infrastructure.router, prefix="/api")
@@ -156,6 +152,7 @@ app.include_router(analytics.router, prefix="/api")
 app.include_router(audit.router, prefix="/api")
 app.include_router(integrations.router, prefix="/api")
 app.include_router(auth.router, prefix="/api")
+
 
 @app.websocket("/ws/events")
 async def websocket_events(websocket: WebSocket):
@@ -171,6 +168,7 @@ async def websocket_events(websocket: WebSocket):
         logger.warning(f"WebSocket client error: {e}")
         ws_hub.disconnect(websocket)
 
+
 @app.get("/health")
 def health_check():
     return {
@@ -179,9 +177,35 @@ def health_check():
         "platform": "NEXUS AI AIOps Core"
     }
 
-@app.get("/metrics")
+
+@app.get("/metrics", response_class=PlainTextResponse)
 def metrics():
-    return "# HELP nexus_ai_active_agents Number of active cognitive agents\n# TYPE nexus_ai_active_agents gauge\nnexus_ai_active_agents 13\n"
+    """Real Prometheus exposition format metrics for scraping."""
+    host_m = telemetry_collector.collect_host_metrics()
+    app_m = live_telemetry_store.get_snapshot(window_seconds=60)
+    with SessionLocal() as db:
+        active_inc = db.query(Incident).filter(Incident.status.notin_(["RESOLVED", "ROLLED_BACK"])).count()
+    return (
+        "# HELP nexus_ai_active_agents Number of active cognitive agents\n"
+        "# TYPE nexus_ai_active_agents gauge\n"
+        "nexus_ai_active_agents 13\n"
+        "# HELP nexus_host_cpu_percent Live host CPU utilization percentage\n"
+        "# TYPE nexus_host_cpu_percent gauge\n"
+        f"nexus_host_cpu_percent {host_m['cpu']}\n"
+        "# HELP nexus_host_memory_percent Live host memory utilization percentage\n"
+        "# TYPE nexus_host_memory_percent gauge\n"
+        f"nexus_host_memory_percent {host_m['memory']}\n"
+        "# HELP nexus_http_requests_total Total tracked HTTP requests\n"
+        "# TYPE nexus_http_requests_total counter\n"
+        f"nexus_http_requests_total {app_m['total_requests']}\n"
+        "# HELP nexus_http_latency_p95_ms P95 HTTP request latency in ms\n"
+        "# TYPE nexus_http_latency_p95_ms gauge\n"
+        f"nexus_http_latency_p95_ms {app_m['latency_p95_ms']}\n"
+        "# HELP nexus_active_incidents Active unresolved incidents\n"
+        "# TYPE nexus_active_incidents gauge\n"
+        f"nexus_active_incidents {active_inc}\n"
+    )
+
 
 if __name__ == "__main__":
     import uvicorn

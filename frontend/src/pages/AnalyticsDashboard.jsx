@@ -1,8 +1,6 @@
 import React, { useState, useEffect } from 'react';
 import {
   BarChart3,
-  TrendingDown,
-  TrendingUp,
   Clock,
   ShieldCheck,
   Zap,
@@ -49,23 +47,24 @@ export default function AnalyticsDashboard() {
     fetchAnalytics();
   }, []);
 
-  const pieData = Object.entries(data?.severity_distribution || { CRITICAL: 1, HIGH: 3, MEDIUM: 5, LOW: 2 }).map(
+  const pieData = Object.entries(data?.severity_distribution || {}).map(
     ([key, value]) => ({ name: key, value })
   );
 
+  const history = data?.incident_frequency_history || [];
+
   return (
     <div className="space-y-8 max-w-7xl mx-auto">
-      {/* Header */}
       <div className="flex flex-col md:flex-row md:items-center justify-between gap-4">
         <div>
           <h1 className="text-2xl font-bold tracking-tight text-slate-100 flex items-center gap-2.5">
             AIOps Analytics & Performance
             <span className="text-xs px-2.5 py-0.5 rounded-full font-mono bg-cyan-500/10 text-cyan-400 border border-cyan-500/20">
-              HISTORICAL METRICS
+              REAL DB METRICS
             </span>
           </h1>
           <p className="text-sm text-slate-400 mt-1">
-            Mean Time to Detect (MTTD), Mean Time to Resolve (MTTR), resolution efficiency, and agent benchmarks.
+            Empirical MTTD, MTTR, incident frequency, agent execution latencies, and remediation effectiveness computed from live records.
           </p>
         </div>
 
@@ -73,7 +72,7 @@ export default function AnalyticsDashboard() {
           onClick={fetchAnalytics}
           className="px-3.5 py-2 rounded-lg bg-slate-800/80 hover:bg-slate-700/80 border border-slate-700/80 text-xs font-medium text-slate-300 transition-all flex items-center gap-2"
         >
-          <RefreshCw className="w-3.5 h-3.5" />
+          <RefreshCw className={`w-3.5 h-3.5 ${loading ? 'animate-spin' : ''}`} />
           Refresh Metrics
         </button>
       </div>
@@ -87,12 +86,12 @@ export default function AnalyticsDashboard() {
           </div>
           <div className="mt-3 flex items-baseline gap-2">
             <span className="text-3xl font-bold text-slate-100 font-mono">
-              {data ? Math.round(data.mttd_seconds / 60 * 10) / 10 : 1.4}
+              {data ? `${Math.round((data.mttd_seconds / 60) * 10) / 10}m` : '0m'}
             </span>
-            <span className="text-xs text-cyan-400 font-mono">Mins (84s)</span>
+            <span className="text-xs text-cyan-400 font-mono">({data?.mttd_seconds ?? 0}s)</span>
           </div>
-          <div className="mt-2 text-xs text-emerald-400 flex items-center gap-1 font-mono">
-            <TrendingDown className="w-3.5 h-3.5" /> 28% reduction vs manual ops
+          <div className="mt-2 text-xs text-slate-500 font-mono">
+            Measured across {data?.total_incidents_handled ?? 0} incident(s)
           </div>
         </div>
 
@@ -103,12 +102,12 @@ export default function AnalyticsDashboard() {
           </div>
           <div className="mt-3 flex items-baseline gap-2">
             <span className="text-3xl font-bold text-slate-100 font-mono">
-              {data ? Math.round(data.mttr_seconds / 60 * 10) / 10 : 3.8}
+              {data ? `${Math.round((data.mttr_seconds / 60) * 10) / 10}m` : '0m'}
             </span>
-            <span className="text-xs text-blue-400 font-mono">Mins (228s)</span>
+            <span className="text-xs text-blue-400 font-mono">({data?.mttr_seconds ?? 0}s)</span>
           </div>
-          <div className="mt-2 text-xs text-emerald-400 flex items-center gap-1 font-mono">
-            <TrendingDown className="w-3.5 h-3.5" /> 64% faster than human SLA
+          <div className="mt-2 text-xs text-slate-500 font-mono">
+            Resolved: {data?.resolved_incidents ?? 0}
           </div>
         </div>
 
@@ -119,52 +118,58 @@ export default function AnalyticsDashboard() {
           </div>
           <div className="mt-3 flex items-baseline gap-2">
             <span className="text-3xl font-bold text-slate-100 font-mono">
-              {data?.resolution_success_rate ?? 98.4}%
+              {data?.resolution_success_rate ?? 0}%
             </span>
-            <span className="text-xs text-emerald-400 font-mono">Post-Verified</span>
+            <span className="text-xs text-emerald-400 font-mono">Verified</span>
           </div>
           <div className="mt-2 text-xs text-slate-500 font-mono">
-            Zero Unverified Resolutions
+            Total Executions: {data?.total_executions ?? 0}
           </div>
         </div>
 
         <div className="nexus-card p-5">
           <div className="flex items-center justify-between text-xs text-slate-400 uppercase tracking-wider">
-            <span>Autonomous Actions Ratio</span>
+            <span>Autonomous Ratio</span>
             <BarChart3 className="w-4 h-4 text-purple-400" />
           </div>
           <div className="mt-3 flex items-baseline gap-2">
             <span className="text-3xl font-bold text-slate-100 font-mono">
-              {data?.autonomous_resolution_rate ?? 87.5}%
+              {data?.autonomous_resolution_rate ?? 0}%
             </span>
-            <span className="text-xs text-purple-400 font-mono">Closed-Loop</span>
+            <span className="text-xs text-purple-400 font-mono">Auto-Policy</span>
           </div>
           <div className="mt-2 text-xs text-slate-500 font-mono">
-            Safety Gate Enforced
+            Availability: {data?.infrastructure_availability ?? 0}%
           </div>
         </div>
       </div>
 
-      {/* Historical Frequency & Severity Charts */}
+      {/* Charts */}
       <div className="grid grid-cols-1 lg:grid-cols-3 gap-6">
         <div className="nexus-card p-6 lg:col-span-2">
           <div className="flex items-center justify-between mb-4">
             <div>
-              <h3 className="text-sm font-semibold text-slate-200">Incident Volume History & MTTR Trend</h3>
-              <p className="text-xs text-slate-400">Daily incident frequency across the last 7 days</p>
+              <h3 className="text-sm font-semibold text-slate-200">Daily Incident Frequency</h3>
+              <p className="text-xs text-slate-400">Aggregated from real Incident detection timestamps</p>
             </div>
-            <span className="text-xs font-mono text-slate-400">Weekly Total: 39</span>
+            <span className="text-xs font-mono text-slate-400">Total: {data?.total_incidents_handled ?? 0}</span>
           </div>
           <div className="h-72">
-            <ResponsiveContainer width="100%" height="100%">
-              <BarChart data={data?.incident_frequency_history || []}>
-                <CartesianGrid strokeDasharray="3 3" stroke="#1F2937" />
-                <XAxis dataKey="date" stroke="#64748B" fontSize={11} />
-                <YAxis stroke="#64748B" fontSize={11} />
-                <Tooltip contentStyle={{ backgroundColor: '#111827', borderColor: '#374151', fontSize: '12px' }} />
-                <Bar dataKey="incidents" fill="#3B82F6" radius={[4, 4, 0, 0]} />
-              </BarChart>
-            </ResponsiveContainer>
+            {history.length > 0 ? (
+              <ResponsiveContainer width="100%" height="100%">
+                <BarChart data={history}>
+                  <CartesianGrid strokeDasharray="3 3" stroke="#1F2937" />
+                  <XAxis dataKey="date" stroke="#64748B" fontSize={11} />
+                  <YAxis stroke="#64748B" fontSize={11} allowDecimals={false} />
+                  <Tooltip contentStyle={{ backgroundColor: '#111827', borderColor: '#374151', fontSize: '12px' }} />
+                  <Bar dataKey="incidents" fill="#3B82F6" radius={[4, 4, 0, 0]} />
+                </BarChart>
+              </ResponsiveContainer>
+            ) : (
+              <div className="h-full flex items-center justify-center text-xs text-slate-500 font-mono">
+                No historical incident records yet.
+              </div>
+            )}
           </div>
         </div>
 
@@ -172,29 +177,58 @@ export default function AnalyticsDashboard() {
           <div className="flex items-center justify-between mb-4">
             <div>
               <h3 className="text-sm font-semibold text-slate-200">Severity Distribution</h3>
-              <p className="text-xs text-slate-400">Active & Historical Incidents</p>
+              <p className="text-xs text-slate-400">Real Incident Breakdown</p>
             </div>
             <PieIcon className="w-4 h-4 text-slate-400" />
           </div>
           <div className="h-72 flex items-center justify-center">
-            <ResponsiveContainer width="100%" height="100%">
-              <PieChart>
-                <Pie
-                  data={pieData}
-                  cx="50%"
-                  cy="50%"
-                  innerRadius={60}
-                  outerRadius={90}
-                  paddingAngle={5}
-                  dataKey="value"
-                >
-                  {pieData.map((entry, index) => (
-                    <Cell key={`cell-${index}`} fill={SEVERITY_COLORS[entry.name] || '#3B82F6'} />
-                  ))}
-                </Pie>
-                <Tooltip contentStyle={{ backgroundColor: '#111827', borderColor: '#374151', fontSize: '12px' }} />
-              </PieChart>
-            </ResponsiveContainer>
+            {pieData.length > 0 ? (
+              <ResponsiveContainer width="100%" height="100%">
+                <PieChart>
+                  <Pie data={pieData} cx="50%" cy="50%" innerRadius={60} outerRadius={90} paddingAngle={5} dataKey="value">
+                    {pieData.map((entry, index) => (
+                      <Cell key={`cell-${index}`} fill={SEVERITY_COLORS[entry.name] || '#3B82F6'} />
+                    ))}
+                  </Pie>
+                  <Tooltip contentStyle={{ backgroundColor: '#111827', borderColor: '#374151', fontSize: '12px' }} />
+                </PieChart>
+              </ResponsiveContainer>
+            ) : (
+              <div className="text-xs text-slate-500 font-mono">No severity records yet.</div>
+            )}
+          </div>
+        </div>
+      </div>
+
+      {/* Real Agent Performance & Recurring Resources */}
+      <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
+        <div className="nexus-card p-6">
+          <h3 className="text-sm font-semibold text-slate-200 mb-3">Agent Performance Telemetry</h3>
+          <div className="divide-y divide-slate-800/60 text-xs font-mono">
+            {(data?.agent_performance || []).map((ap) => (
+              <div key={ap.agent_name} className="py-2.5 flex justify-between">
+                <span className="text-slate-200">{ap.agent_name}</span>
+                <span className="text-cyan-400">{ap.executions} runs • {ap.avg_duration_ms}ms avg</span>
+              </div>
+            ))}
+            {(!data?.agent_performance || data.agent_performance.length === 0) && (
+              <div className="py-6 text-center text-slate-500">No agent execution telemetry recorded yet.</div>
+            )}
+          </div>
+        </div>
+
+        <div className="nexus-card p-6">
+          <h3 className="text-sm font-semibold text-slate-200 mb-3">Recurring Affected Resources</h3>
+          <div className="divide-y divide-slate-800/60 text-xs font-mono">
+            {(data?.recurring_resources || []).map((rr) => (
+              <div key={rr.resource} className="py-2.5 flex justify-between">
+                <span className="text-slate-200">{rr.resource}</span>
+                <span className="text-amber-400">{rr.incident_count} incident(s)</span>
+              </div>
+            ))}
+            {(!data?.recurring_resources || data.recurring_resources.length === 0) && (
+              <div className="py-6 text-center text-slate-500">No recurring affected resources recorded yet.</div>
+            )}
           </div>
         </div>
       </div>

@@ -7,40 +7,66 @@ export const api = axios.create({
   headers: {
     'Content-Type': 'application/json',
   },
-  timeout: 15000,
+  timeout: 20000,
+});
+
+// Attach JWT Bearer token automatically when present
+api.interceptors.request.use((config) => {
+  const token = localStorage.getItem('nexus_token');
+  if (token) {
+    config.headers.Authorization = `Bearer ${token}`;
+  }
+  return config;
 });
 
 export const nexusApi = {
+  // Authentication & RBAC
+  login: (username, password) => api.post('/auth/login', { username, password }),
+  getProfile: () => api.get('/auth/me'),
+
   // Command Center Overview
   getOverview: () => api.get('/overview/'),
 
-  // Live Infrastructure
+  // Live Infrastructure & Real Host Telemetry
   getNodes: () => api.get('/infrastructure/nodes'),
+  getHostLive: () => api.get('/infrastructure/host/live'),
+  getMetricsHistory: (limit = 60) => api.get('/infrastructure/metrics/history', { params: { limit } }),
   getContainers: () => api.get('/infrastructure/containers'),
   getContainerStats: (id) => api.get(`/infrastructure/containers/${id}/stats`),
+  restartContainer: (id) => api.post(`/infrastructure/containers/${id}/restart`),
   getLiveMetrics: () => api.get('/infrastructure/metrics/live'),
+  getEndpoints: () => api.get('/infrastructure/endpoints'),
+  addEndpoint: (name, url) => api.post('/infrastructure/endpoints', { name, url }),
+  deleteEndpoint: (id) => api.delete(`/infrastructure/endpoints/${id}`),
+  getKubernetesPods: (namespace = 'default') => api.get('/infrastructure/kubernetes/pods', { params: { namespace } }),
 
   // Incidents
   getIncidents: (params) => api.get('/incidents/', { params }),
   getIncident: (id) => api.get(`/incidents/${id}`),
   triggerInvestigation: (id) => api.post(`/incidents/trigger-investigation/${id}`),
   simulateIncident: (params) => api.post('/incidents/simulate', null, { params }),
+  getChaosScenarios: () => api.get('/incidents/chaos/scenarios'),
 
   // AI Agent Control Center
   getAgents: () => api.get('/agents/'),
 
   // Service Topology
   getTopology: () => api.get('/topology/'),
+  addDependency: (upstream_service, downstream_service, dependency_type = 'HTTP_API', is_critical = true) =>
+    api.post('/topology/dependencies', { upstream_service, downstream_service, dependency_type, is_critical }),
 
   // Remediation & Approvals
-  getPlans: (status = 'PENDING') => api.get('/remediation/plans', { params: { status } }),
+  getPlans: (status = 'ALL') => api.get('/remediation/plans', { params: { status } }),
   approvePlan: (planId, approvedBy, comments) =>
     api.post(`/remediation/approve/${planId}`, { approved_by: approvedBy, comments }),
   rejectPlan: (planId, rejectedBy, reason) =>
     api.post(`/remediation/reject/${planId}`, { rejected_by: rejectedBy, reason }),
+  rollbackPlan: (planId, reason) =>
+    api.post(`/remediation/rollback/${planId}`, { reason }),
 
   // Knowledge & RAG
   getRunbooks: () => api.get('/knowledge/runbooks'),
+  createRunbook: (payload) => api.post('/knowledge/runbooks', payload),
   searchKnowledge: (query, category) => api.post('/knowledge/search', { query, category }),
 
   // Analytics
@@ -49,8 +75,9 @@ export const nexusApi = {
   // Audit Trail
   getAuditTrail: (params) => api.get('/audit/', { params }),
 
-  // Integrations Status
+  // Integrations Status & Configuration
   getIntegrationsStatus: () => api.get('/integrations/status'),
+  updateIntegration: (id, endpoint_url) => api.put(`/integrations/${id}`, { endpoint_url }),
 };
 
 // WebSocket Service with Auto-Reconnect
@@ -97,12 +124,10 @@ class WebSocketClient {
         this.scheduleReconnect();
       };
 
-      this.ws.onerror = (err) => {
-        console.warn('WebSocket connection error:', err);
+      this.ws.onerror = () => {
         this.ws.close();
       };
     } catch (e) {
-      console.warn('Failed to initiate WebSocket:', e);
       this.scheduleReconnect();
     }
   }
@@ -111,7 +136,7 @@ class WebSocketClient {
     if (!this.reconnectTimer) {
       this.reconnectTimer = setInterval(() => {
         this.connect();
-      }, 5000);
+      }, 4000);
     }
   }
 

@@ -4,30 +4,43 @@ import {
   Cpu,
   HardDrive,
   RefreshCw,
-  Power,
   RotateCcw,
-  CheckCircle2,
-  AlertCircle,
-  ExternalLink
+  Globe,
+  Plus,
+  Trash2,
+  Activity,
+  Box
 } from 'lucide-react';
 import { nexusApi } from '../services/api';
 import { useApp } from '../context/AppContext';
 
 export default function LiveInfrastructure() {
   const [nodes, setNodes] = useState([]);
+  const [hostLive, setHostLive] = useState(null);
   const [containers, setContainers] = useState([]);
+  const [endpoints, setEndpoints] = useState([]);
+  const [k8sPods, setK8sPods] = useState([]);
   const [loading, setLoading] = useState(true);
   const [restarting, setRestarting] = useState(null);
+  const [epName, setEpName] = useState('');
+  const [epUrl, setEpUrl] = useState('');
+  const [addingEp, setAddingEp] = useState(false);
   const { addNotification } = useApp();
 
   const fetchInfrastructure = async () => {
     try {
-      const [nodesRes, containersRes] = await Promise.all([
+      const [nodesRes, hostRes, containersRes, epRes, podsRes] = await Promise.all([
         nexusApi.getNodes(),
-        nexusApi.getContainers()
+        nexusApi.getHostLive(),
+        nexusApi.getContainers(),
+        nexusApi.getEndpoints(),
+        nexusApi.getKubernetesPods()
       ]);
-      setNodes(nodesRes.data);
-      setContainers(containersRes.data);
+      setNodes(nodesRes.data || []);
+      setHostLive(hostRes.data || null);
+      setContainers(containersRes.data || []);
+      setEndpoints(epRes.data || []);
+      setK8sPods(podsRes.data || []);
     } catch (e) {
       console.error('Error fetching infrastructure:', e);
     } finally {
@@ -37,41 +50,84 @@ export default function LiveInfrastructure() {
 
   useEffect(() => {
     fetchInfrastructure();
-    const interval = setInterval(fetchInfrastructure, 8000);
+    const interval = setInterval(fetchInfrastructure, 6000);
     return () => clearInterval(interval);
   }, []);
 
   const handleRestart = async (containerName) => {
     setRestarting(containerName);
     try {
-      await nexusApi.approvePlan('manual', 'operator_admin', `Manual container restart for ${containerName}`);
+      await nexusApi.restartContainer(containerName);
       addNotification({
         type: 'success',
-        title: 'Restart Signal Sent',
-        message: `Restart dispatched to container ${containerName}.`,
+        title: 'Container Restarted',
+        message: `Docker container '${containerName}' restarted cleanly.`,
         timestamp: new Date().toLocaleTimeString()
       });
       await fetchInfrastructure();
     } catch (e) {
-      console.error(e);
+      addNotification({
+        type: 'danger',
+        title: 'Container Restart Failed',
+        message: e.response?.data?.detail || e.message,
+        timestamp: new Date().toLocaleTimeString()
+      });
     } finally {
       setRestarting(null);
     }
   };
 
+  const handleAddEndpoint = async (e) => {
+    e.preventDefault();
+    if (!epName.trim() || !epUrl.trim()) return;
+    setAddingEp(true);
+    try {
+      await nexusApi.addEndpoint(epName.trim(), epUrl.trim());
+      setEpName('');
+      setEpUrl('');
+      addNotification({
+        type: 'success',
+        title: 'Endpoint Added',
+        message: `Registered Blackbox HTTP probe for ${epName}.`,
+        timestamp: new Date().toLocaleTimeString()
+      });
+      await fetchInfrastructure();
+    } catch (err) {
+      addNotification({
+        type: 'danger',
+        title: 'Failed to Add Endpoint',
+        message: err.response?.data?.detail || err.message,
+        timestamp: new Date().toLocaleTimeString()
+      });
+    } finally {
+      setAddingEp(false);
+    }
+  };
+
+  const handleDeleteEndpoint = async (id) => {
+    try {
+      await nexusApi.deleteEndpoint(id);
+      await fetchInfrastructure();
+    } catch (err) {
+      console.error(err);
+    }
+  };
+
+  const identity = hostLive?.identity || {};
+  const metrics = hostLive?.metrics || {};
+
   return (
     <div className="space-y-8 max-w-7xl mx-auto">
-      {/* Page Header */}
       <div className="flex flex-col md:flex-row md:items-center justify-between gap-4">
         <div>
           <h1 className="text-2xl font-bold tracking-tight text-slate-100 flex items-center gap-2.5">
             Live Infrastructure
             <span className="text-xs px-2.5 py-0.5 rounded-full font-mono bg-emerald-500/10 text-emerald-400 border border-emerald-500/20">
-              DISCOVERY ACTIVE
+              REAL DISCOVERY
             </span>
           </h1>
           <p className="text-sm text-slate-400 mt-1">
-            Real-time topology inventory: monitored hosts, containers, and live resource utilization.
+            Live OS telemetry, running processes, Blackbox HTTP/SSL endpoint probes, and Docker/Kubernetes inventory.
           </p>
         </div>
 
@@ -84,48 +140,165 @@ export default function LiveInfrastructure() {
         </button>
       </div>
 
-      {/* Host Nodes Section */}
-      <div>
-        <h2 className="text-sm font-semibold text-slate-300 uppercase tracking-wider mb-3">Host Nodes</h2>
-        <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-5">
-          {nodes.map((node) => (
-            <div key={node.id} className="nexus-card p-5">
-              <div className="flex items-center justify-between mb-3">
-                <div className="flex items-center gap-2.5">
-                  <div className="w-8 h-8 rounded-lg bg-blue-500/10 text-blue-400 flex items-center justify-center">
-                    <Server className="w-4 h-4" />
-                  </div>
-                  <div>
-                    <h3 className="text-sm font-bold text-slate-100">{node.name}</h3>
-                    <div className="text-[11px] text-slate-400 font-mono">{node.type.toUpperCase()} • {node.ip_address || '127.0.0.1'}</div>
-                  </div>
-                </div>
-                <span className={`text-[10px] font-mono px-2 py-0.5 rounded-full border ${
-                  node.status === 'ONLINE'
-                    ? 'bg-emerald-500/10 text-emerald-400 border-emerald-500/20'
-                    : 'bg-rose-500/10 text-rose-400 border-rose-500/20'
-                }`}>
-                  {node.status}
-                </span>
+      {/* Real Host Live Telemetry Panel */}
+      {hostLive && (
+        <div className="nexus-card p-6 space-y-5">
+          <div className="flex flex-col md:flex-row md:items-center justify-between gap-2 pb-4 border-b border-slate-800">
+            <div className="flex items-center gap-3">
+              <div className="w-10 h-10 rounded-lg bg-blue-500/10 text-blue-400 flex items-center justify-center">
+                <Server className="w-5 h-5" />
               </div>
-              <div className="text-xs text-slate-500 mt-4 flex items-center justify-between">
-                <span>Last heartbeat</span>
-                <span className="font-mono text-slate-400">
-                  {node.last_seen ? new Date(node.last_seen).toLocaleTimeString() : 'Just now'}
-                </span>
+              <div>
+                <h2 className="text-base font-bold text-slate-100">
+                  Host: {identity.hostname} ({identity.ip_address})
+                </h2>
+                <div className="text-xs text-slate-400 font-mono">
+                  {identity.os} ({identity.architecture}) • {identity.cpu_cores} Logical Cores • {metrics.process_count} Active Processes
+                </div>
               </div>
             </div>
-          ))}
+            <div className="text-xs font-mono text-slate-400">
+              Net I/O: ↓ {metrics.net_rx_kbps} KB/s • ↑ {metrics.net_tx_kbps} KB/s
+            </div>
+          </div>
+
+          <div className="grid grid-cols-1 md:grid-cols-3 gap-5">
+            <div className="p-4 rounded-lg bg-slate-900/60 border border-slate-800">
+              <div className="flex justify-between text-xs mb-2">
+                <span className="text-slate-400 flex items-center gap-1.5"><Cpu className="w-3.5 h-3.5 text-blue-400" /> CPU Utilization</span>
+                <span className="font-mono text-slate-100 font-semibold">{metrics.cpu}%</span>
+              </div>
+              <div className="w-full bg-slate-800 h-2 rounded-full overflow-hidden">
+                <div className="bg-blue-500 h-2 rounded-full transition-all" style={{ width: `${Math.min(100, metrics.cpu || 0)}%` }} />
+              </div>
+            </div>
+
+            <div className="p-4 rounded-lg bg-slate-900/60 border border-slate-800">
+              <div className="flex justify-between text-xs mb-2">
+                <span className="text-slate-400 flex items-center gap-1.5"><Activity className="w-3.5 h-3.5 text-indigo-400" /> Memory ({metrics.memory_used_gb}/{metrics.memory_total_gb} GB)</span>
+                <span className="font-mono text-slate-100 font-semibold">{metrics.memory}%</span>
+              </div>
+              <div className="w-full bg-slate-800 h-2 rounded-full overflow-hidden">
+                <div className="bg-indigo-500 h-2 rounded-full transition-all" style={{ width: `${Math.min(100, metrics.memory || 0)}%` }} />
+              </div>
+            </div>
+
+            <div className="p-4 rounded-lg bg-slate-900/60 border border-slate-800">
+              <div className="flex justify-between text-xs mb-2">
+                <span className="text-slate-400 flex items-center gap-1.5"><HardDrive className="w-3.5 h-3.5 text-cyan-400" /> Disk ({metrics.disk_free_gb} GB Free)</span>
+                <span className="font-mono text-slate-100 font-semibold">{metrics.disk}%</span>
+              </div>
+              <div className="w-full bg-slate-800 h-2 rounded-full overflow-hidden">
+                <div className="bg-cyan-500 h-2 rounded-full transition-all" style={{ width: `${Math.min(100, metrics.disk || 0)}%` }} />
+              </div>
+            </div>
+          </div>
+
+          {/* Top Real OS Processes */}
+          <div>
+            <div className="text-xs font-semibold text-slate-400 uppercase tracking-wider mb-2">Top Active Host Processes</div>
+            <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5">
+              {(metrics.top_processes || []).map((proc) => (
+                <div key={proc.pid} className="p-2.5 rounded bg-slate-900/50 border border-slate-800/80 text-[11px] font-mono">
+                  <div className="text-slate-200 font-semibold truncate">{proc.name}</div>
+                  <div className="text-slate-400 mt-0.5">PID {proc.pid} • Mem {proc.memory_percent}%</div>
+                </div>
+              ))}
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Blackbox / HTTP Monitored Endpoints */}
+      <div className="nexus-card p-6 space-y-4">
+        <div className="flex flex-col md:flex-row md:items-center justify-between gap-4">
+          <div>
+            <h2 className="text-sm font-semibold text-slate-200 uppercase tracking-wider flex items-center gap-2">
+              <Globe className="w-4 h-4 text-cyan-400" /> Monitored HTTP / SSL Endpoints ({endpoints.length})
+            </h2>
+            <p className="text-xs text-slate-400 mt-0.5">Real availability, latency, DNS resolution, and SSL expiry probes</p>
+          </div>
+
+          <form onSubmit={handleAddEndpoint} className="flex flex-wrap gap-2">
+            <input
+              type="text"
+              placeholder="Service name"
+              value={epName}
+              onChange={(e) => setEpName(e.target.value)}
+              className="bg-slate-900 border border-slate-700 rounded-lg px-3 py-1.5 text-xs text-slate-200 focus:outline-none focus:border-blue-500"
+              required
+            />
+            <input
+              type="url"
+              placeholder="https://example.com/health"
+              value={epUrl}
+              onChange={(e) => setEpUrl(e.target.value)}
+              className="bg-slate-900 border border-slate-700 rounded-lg px-3 py-1.5 text-xs text-slate-200 w-56 focus:outline-none focus:border-blue-500"
+              required
+            />
+            <button
+              type="submit"
+              disabled={addingEp}
+              className="px-3 py-1.5 rounded-lg bg-blue-600 hover:bg-blue-500 text-white text-xs font-medium flex items-center gap-1"
+            >
+              <Plus className="w-3.5 h-3.5" /> Add Probe
+            </button>
+          </form>
+        </div>
+
+        <div className="overflow-x-auto">
+          <table className="w-full text-left text-xs">
+            <thead className="bg-slate-900/60 border-b border-slate-800 text-slate-400 font-medium">
+              <tr>
+                <th className="py-2.5 px-4">Endpoint Name</th>
+                <th className="py-2.5 px-4">URL</th>
+                <th className="py-2.5 px-4">Status</th>
+                <th className="py-2.5 px-4">Latency</th>
+                <th className="py-2.5 px-4">DNS / SSL</th>
+                <th className="py-2.5 px-4 text-right">Remove</th>
+              </tr>
+            </thead>
+            <tbody className="divide-y divide-slate-800/60 font-mono">
+              {endpoints.map((ep) => (
+                <tr key={ep.id} className="hover:bg-slate-800/30">
+                  <td className="py-2.5 px-4 font-sans font-semibold text-slate-200">{ep.name}</td>
+                  <td className="py-2.5 px-4 text-slate-400 text-[11px]">{ep.url}</td>
+                  <td className="py-2.5 px-4">
+                    <span className={`px-2 py-0.5 rounded-full text-[10px] border ${
+                      ep.is_healthy
+                        ? 'bg-emerald-500/10 text-emerald-400 border-emerald-500/20'
+                        : 'bg-rose-500/10 text-rose-400 border-rose-500/20'
+                    }`}>
+                      {ep.is_healthy ? `HTTP ${ep.last_status_code || 200}` : (ep.error_message || 'DOWN')}
+                    </span>
+                  </td>
+                  <td className="py-2.5 px-4 text-cyan-400">{ep.last_latency_ms != null ? `${ep.last_latency_ms} ms` : 'N/A'}</td>
+                  <td className="py-2.5 px-4 text-[11px] text-slate-400">
+                    DNS: {ep.dns_resolved ? 'OK' : 'FAIL'}
+                    {ep.ssl_days_remaining != null ? ` • SSL: ${ep.ssl_days_remaining}d` : ''}
+                  </td>
+                  <td className="py-2.5 px-4 text-right">
+                    <button
+                      onClick={() => handleDeleteEndpoint(ep.id)}
+                      className="p-1 rounded text-slate-500 hover:text-rose-400"
+                    >
+                      <Trash2 className="w-3.5 h-3.5" />
+                    </button>
+                  </td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
         </div>
       </div>
 
-      {/* Connected Containers Section */}
+      {/* Docker Containers Section */}
       <div>
         <div className="flex items-center justify-between mb-3">
-          <h2 className="text-sm font-semibold text-slate-300 uppercase tracking-wider">
-            Docker Containers ({containers.length})
+          <h2 className="text-sm font-semibold text-slate-300 uppercase tracking-wider flex items-center gap-2">
+            <Box className="w-4 h-4 text-blue-400" /> Docker Containers ({containers.length})
           </h2>
-          <span className="text-xs text-slate-500 font-mono">Scraped via cAdvisor / Docker Engine API</span>
+          <span className="text-xs text-slate-500 font-mono">Live Docker Engine API / CLI</span>
         </div>
 
         <div className="nexus-card overflow-hidden">
@@ -144,27 +317,18 @@ export default function LiveInfrastructure() {
               <tbody className="divide-y divide-slate-800/60">
                 {containers.map((c) => (
                   <tr key={c.id} className="hover:bg-slate-800/30 transition-colors">
-                    <td className="py-3 px-4 font-mono font-medium text-slate-200">
-                      {c.name}
-                    </td>
-                    <td className="py-3 px-4 text-slate-400 font-mono text-[11px] truncate max-w-xs">
-                      {c.image}
-                    </td>
+                    <td className="py-3 px-4 font-mono font-medium text-slate-200">{c.name}</td>
+                    <td className="py-3 px-4 text-slate-400 font-mono text-[11px] truncate max-w-xs">{c.image}</td>
                     <td className="py-3 px-4">
                       <span className={`inline-flex items-center gap-1.5 px-2 py-0.5 rounded-full font-mono text-[10px] border ${
-                        c.status.startsWith('up') || c.status === 'running'
+                        String(c.status).includes('up') || c.status === 'running'
                           ? 'bg-emerald-500/10 text-emerald-400 border-emerald-500/20'
                           : 'bg-rose-500/10 text-rose-400 border-rose-500/20'
                       }`}>
-                        <span className={`w-1.5 h-1.5 rounded-full ${c.status.startsWith('up') || c.status === 'running' ? 'bg-emerald-400' : 'bg-rose-400'}`} />
                         {c.status}
                       </span>
                     </td>
-                    <td className="py-3 px-4 font-mono text-slate-300">
-                      <span className={c.restart_count > 0 ? 'text-amber-400 font-semibold' : 'text-slate-400'}>
-                        {c.restart_count}
-                      </span>
-                    </td>
+                    <td className="py-3 px-4 font-mono text-slate-300">{c.restart_count}</td>
                     <td className="py-3 px-4 font-mono text-[11px] text-slate-400 truncate max-w-xs">
                       {Object.keys(c.ports || {}).join(', ') || 'internal'}
                     </td>
@@ -183,7 +347,7 @@ export default function LiveInfrastructure() {
                 {containers.length === 0 && (
                   <tr>
                     <td colSpan="6" className="py-8 text-center text-slate-500 font-mono">
-                      No Docker containers discovered or Docker daemon standby.
+                      No running Docker containers detected (Docker Desktop is offline or no containers started).
                     </td>
                   </tr>
                 )}
@@ -192,6 +356,50 @@ export default function LiveInfrastructure() {
           </div>
         </div>
       </div>
+
+      {/* Registered Nodes Inventory */}
+      <div>
+        <h2 className="text-sm font-semibold text-slate-300 uppercase tracking-wider mb-3">
+          Registered Inventory Nodes ({nodes.length})
+        </h2>
+        <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-4 gap-4">
+          {nodes.map((node) => (
+            <div key={node.id} className="nexus-card p-4">
+              <div className="flex items-center justify-between mb-2">
+                <h3 className="text-xs font-bold text-slate-100 truncate">{node.name}</h3>
+                <span className={`text-[10px] font-mono px-2 py-0.5 rounded-full border ${
+                  node.status === 'ONLINE'
+                    ? 'bg-emerald-500/10 text-emerald-400 border-emerald-500/20'
+                    : 'bg-rose-500/10 text-rose-400 border-rose-500/20'
+                }`}>
+                  {node.status}
+                </span>
+              </div>
+              <div className="text-[11px] text-slate-400 font-mono">
+                {node.type.toUpperCase()} • {node.ip_address || '127.0.0.1'}
+              </div>
+              <div className="text-[10px] text-slate-500 font-mono mt-2">
+                Seen: {node.last_seen ? new Date(node.last_seen).toLocaleTimeString() : 'Active'}
+              </div>
+            </div>
+          ))}
+        </div>
+      </div>
+
+      {/* Kubernetes Pods (Honest empty state when disconnected) */}
+      {k8sPods.length > 0 && (
+        <div className="nexus-card p-5">
+          <h2 className="text-sm font-semibold text-slate-200 mb-3">Kubernetes Pods ({k8sPods.length})</h2>
+          <div className="grid grid-cols-1 md:grid-cols-2 gap-3 text-xs font-mono">
+            {k8sPods.map((pod) => (
+              <div key={pod.name} className="p-3 rounded bg-slate-900/60 border border-slate-800 flex justify-between">
+                <span>{pod.name} ({pod.namespace})</span>
+                <span className="text-emerald-400">{pod.status} • {pod.ready}</span>
+              </div>
+            ))}
+          </div>
+        </div>
+      )}
     </div>
   );
 }

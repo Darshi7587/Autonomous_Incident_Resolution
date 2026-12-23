@@ -1,21 +1,27 @@
 import React, { useState, useEffect } from 'react';
 import { useSearchParams, useNavigate } from 'react-router-dom';
 import {
-  Cpu,
   Clock,
-  AlertTriangle,
   CheckCircle2,
   FileText,
   Activity,
-  Layers,
   ShieldCheck,
-  ShieldAlert,
   Terminal,
   ArrowLeft,
   RefreshCw,
   Sparkles,
-  Play
+  Play,
+  GitBranch
 } from 'lucide-react';
+import {
+  ResponsiveContainer,
+  AreaChart,
+  Area,
+  XAxis,
+  YAxis,
+  Tooltip,
+  CartesianGrid
+} from 'recharts';
 import { nexusApi } from '../services/api';
 import { useApp } from '../context/AppContext';
 
@@ -25,17 +31,19 @@ export default function IncidentIntelligence() {
   const [incident, setIncident] = useState(null);
   const [loading, setLoading] = useState(true);
   const [actionLoading, setActionLoading] = useState(false);
+  const [activeTab, setActiveTab] = useState('evidence');
   const navigate = useNavigate();
   const { addNotification } = useApp();
 
   const fetchIncidentDetails = async () => {
     try {
       if (!incidentId) {
-        // Fallback: fetch latest incident
         const all = await nexusApi.getIncidents({ limit: 1 });
         if (all.data && all.data.length > 0) {
           const detail = await nexusApi.getIncident(all.data[0].id);
           setIncident(detail.data);
+        } else {
+          setIncident(null);
         }
       } else {
         const detail = await nexusApi.getIncident(incidentId);
@@ -54,24 +62,53 @@ export default function IncidentIntelligence() {
     return () => clearInterval(interval);
   }, [incidentId]);
 
+  const handleRunInvestigation = async () => {
+    if (!incident) return;
+    setActionLoading(true);
+    try {
+      const res = await nexusApi.triggerInvestigation(incident.id);
+      addNotification({
+        type: 'success',
+        title: 'Investigation Complete',
+        message: `Executed ${res.data.agents_executed} agents. Status: ${res.data.status}.`,
+        timestamp: new Date().toLocaleTimeString()
+      });
+      await fetchIncidentDetails();
+    } catch (e) {
+      addNotification({
+        type: 'danger',
+        title: 'Investigation Failed',
+        message: e.response?.data?.detail || e.message,
+        timestamp: new Date().toLocaleTimeString()
+      });
+    } finally {
+      setActionLoading(false);
+    }
+  };
+
   const handleApprove = async () => {
     if (!incident?.remediation_plan) return;
     setActionLoading(true);
     try {
-      await nexusApi.approvePlan(
+      const res = await nexusApi.approvePlan(
         incident.remediation_plan.id,
         'operator_admin',
         'Authorized execution from Incident Intelligence Console'
       );
       addNotification({
-        type: 'success',
-        title: 'Remediation Approved',
-        message: `Plan executed on ${incident.remediation_plan.target}. Verifying recovery...`,
+        type: res.data.status === 'EXECUTED_AND_VERIFIED' ? 'success' : 'danger',
+        title: res.data.status === 'EXECUTED_AND_VERIFIED' ? 'Recovery Verified' : 'Rollback Triggered',
+        message: `Plan ${incident.remediation_plan.action} -> ${res.data.status}.`,
         timestamp: new Date().toLocaleTimeString()
       });
       await fetchIncidentDetails();
     } catch (e) {
-      console.error(e);
+      addNotification({
+        type: 'danger',
+        title: 'Execution Failed',
+        message: e.response?.data?.detail || e.message,
+        timestamp: new Date().toLocaleTimeString()
+      });
     } finally {
       setActionLoading(false);
     }
@@ -85,7 +122,7 @@ export default function IncidentIntelligence() {
       addNotification({
         type: 'danger',
         title: 'Remediation Rejected',
-        message: 'Plan rejected. Incident escalated to on-call engineer.',
+        message: 'Plan rejected. Incident escalated.',
         timestamp: new Date().toLocaleTimeString()
       });
       await fetchIncidentDetails();
@@ -106,21 +143,25 @@ export default function IncidentIntelligence() {
 
   if (!incident) {
     return (
-      <div className="text-center py-16 space-y-3">
-        <p className="text-slate-400">No incident selected or active.</p>
+      <div className="nexus-card p-12 text-center space-y-3 max-w-xl mx-auto mt-10">
+        <p className="text-slate-300 font-medium">No incidents recorded yet.</p>
+        <p className="text-xs text-slate-500">
+          Trigger a real chaos stress test from the Command Center or wait for the continuous detector to flag a statistical anomaly.
+        </p>
         <button
-          onClick={() => navigate('/incidents')}
+          onClick={() => navigate('/')}
           className="px-4 py-2 rounded-lg bg-blue-600 text-white text-xs font-medium"
         >
-          Select an Incident from Catalog
+          Go to Command Center
         </button>
       </div>
     );
   }
 
+  const evidenceList = incident.rca?.supporting_evidence || [];
+
   return (
     <div className="space-y-6 max-w-7xl mx-auto">
-      {/* Top Breadcrumb & Controls */}
       <div className="flex items-center justify-between">
         <button
           onClick={() => navigate('/incidents')}
@@ -130,6 +171,16 @@ export default function IncidentIntelligence() {
         </button>
 
         <div className="flex items-center gap-2">
+          {!incident.rca && (
+            <button
+              onClick={handleRunInvestigation}
+              disabled={actionLoading}
+              className="px-3.5 py-1.5 rounded-lg bg-indigo-600 hover:bg-indigo-500 text-white text-xs font-medium flex items-center gap-1.5 disabled:opacity-50"
+            >
+              <Play className="w-3.5 h-3.5" />
+              {actionLoading ? 'Running 13 Agents...' : 'Run 13-Agent Investigation'}
+            </button>
+          )}
           <button
             onClick={fetchIncidentDetails}
             className="px-3 py-1.5 rounded-lg bg-slate-800 border border-slate-700 text-xs text-slate-300 hover:text-white flex items-center gap-1.5"
@@ -160,7 +211,7 @@ export default function IncidentIntelligence() {
               </span>
             </div>
             <div className="text-right">
-              <span className="text-[10px] text-slate-500 uppercase font-mono block">Lifecycle Status</span>
+              <span className="text-[10px] text-slate-500 uppercase font-mono block">Status</span>
               <span className="text-xs font-mono font-bold text-cyan-400 px-2.5 py-0.5 rounded bg-cyan-500/10 border border-cyan-500/20">
                 {incident.status}
               </span>
@@ -168,9 +219,8 @@ export default function IncidentIntelligence() {
           </div>
         </div>
 
-        {/* Affected Resources Tags */}
-        <div className="mt-4 pt-4 border-t border-slate-800/80 flex items-center gap-2 text-xs">
-          <span className="text-slate-400 font-mono">Affected Nodes:</span>
+        <div className="mt-4 pt-4 border-t border-slate-800/80 flex flex-wrap items-center gap-2 text-xs">
+          <span className="text-slate-400 font-mono">Affected Resources:</span>
           {(incident.affected_resources || []).map((r) => (
             <span key={r} className="px-2 py-0.5 rounded bg-slate-800 font-mono text-[11px] text-slate-200 border border-slate-700">
               {r}
@@ -179,77 +229,176 @@ export default function IncidentIntelligence() {
         </div>
       </div>
 
-      {/* Grid: Left Column (RCA & Evidence) / Right Column (Remediation & Timeline) */}
+      {/* Main Split Grid */}
       <div className="grid grid-cols-1 lg:grid-cols-3 gap-6">
-        {/* Left Column (2 Cols wide on desktop) */}
         <div className="lg:col-span-2 space-y-6">
-          {/* Root Cause Analysis (RCA) Card */}
+          {/* RCA Card */}
           <div className="nexus-card p-6">
             <div className="flex items-center justify-between mb-4">
               <div className="flex items-center gap-2">
                 <Sparkles className="w-5 h-5 text-indigo-400" />
-                <h2 className="text-sm font-bold text-slate-100">Root Cause Analysis (RCA)</h2>
+                <h2 className="text-sm font-bold text-slate-100">Evidence-Backed Root Cause Analysis (RCA)</h2>
               </div>
-              <span className="text-xs font-mono px-2 py-0.5 rounded bg-indigo-500/10 text-indigo-400 border border-indigo-500/20">
-                Confidence: {incident.rca ? `${Math.round(incident.rca.confidence_score * 100)}%` : '88%'}
-              </span>
+              {incident.rca ? (
+                <div className="flex items-center gap-2">
+                  <span className="text-[10px] font-mono text-slate-400">{incident.rca.llm_model_used || 'evidence-synthesizer'}</span>
+                  <span className="text-xs font-mono px-2 py-0.5 rounded bg-indigo-500/10 text-indigo-400 border border-indigo-500/20">
+                    Confidence: {Math.round(incident.rca.confidence_score * 100)}%
+                  </span>
+                </div>
+              ) : (
+                <span className="text-xs font-mono text-slate-500">Pending RCA</span>
+              )}
             </div>
 
-            <div className="p-4 rounded-lg bg-slate-900/60 border border-slate-800 text-xs text-slate-200 leading-relaxed font-mono">
-              {incident.rca?.hypothesis ||
-                'Synthesizing multi-modal telemetry and Loki error patterns to isolate primary failure mode...'}
-            </div>
-
-            {/* Impact Assessment */}
-            <div className="mt-4 text-xs">
-              <span className="text-slate-400 font-semibold uppercase tracking-wider block mb-1">Impact Radius</span>
-              <p className="text-slate-300">
-                {incident.rca?.impact_assessment || 'Cascading degradation across order-service and redis-cache-db.'}
-              </p>
-            </div>
+            {incident.rca ? (
+              <>
+                <div className="p-4 rounded-lg bg-slate-900/60 border border-slate-800 text-xs text-slate-200 leading-relaxed font-mono">
+                  {incident.rca.hypothesis}
+                </div>
+                <div className="mt-4 text-xs">
+                  <span className="text-slate-400 font-semibold uppercase tracking-wider block mb-1">Blast Radius & Impact Assessment</span>
+                  <p className="text-slate-300">{incident.rca.impact_assessment}</p>
+                </div>
+              </>
+            ) : (
+              <div className="p-4 rounded-lg bg-slate-900/40 border border-slate-800 text-xs text-slate-400">
+                RCA has not been completed yet. Click "Run 13-Agent Investigation" above to synthesize evidence.
+              </div>
+            )}
           </div>
 
-          {/* Concrete Supporting Evidence Cards */}
+          {/* Multi-Modal Telemetry Tabs: Evidence / Logs / Metrics / Traces / Agent Runs */}
           <div className="nexus-card p-6">
-            <div className="flex items-center justify-between mb-4">
-              <div className="flex items-center gap-2">
-                <FileText className="w-4 h-4 text-cyan-400" />
-                <h2 className="text-sm font-bold text-slate-100">Supporting Telemetry & Log Evidence</h2>
-              </div>
-              <span className="text-[11px] text-slate-500 font-mono">Strictly Non-Hallucinated Data</span>
-            </div>
-
-            <div className="space-y-3">
-              {(incident.rca?.supporting_evidence || [
-                { type: 'TELEMETRY_ANOMALY', evidence: 'PromQL rate metric exceeded dynamic baseline by 3.87 sigma.' },
-                { type: 'LOKI_LOG_EXCEPTION', evidence: 'Loki captured ConnectionTimeout: redis://nexus-demo-cache-db:6379' },
-                { type: 'CONTAINER_STATUS', evidence: 'nexus-demo-order-service thread contention pool saturated.' }
-              ]).map((ev, idx) => (
-                <div key={idx} className="p-3.5 rounded-lg bg-slate-900/40 border border-slate-800/80 text-xs font-mono space-y-1">
-                  <div className="flex items-center justify-between text-[11px]">
-                    <span className="text-cyan-400 font-semibold">{ev.type}</span>
-                    <span className="text-slate-500">Verified</span>
-                  </div>
-                  <div className="text-slate-300">{ev.evidence}</div>
-                </div>
+            <div className="flex flex-wrap items-center gap-2 border-b border-slate-800 pb-3 mb-4">
+              {[
+                { key: 'evidence', label: `Verified Evidence (${evidenceList.length})` },
+                { key: 'logs', label: `Real Logs (${incident.logs?.length || 0})` },
+                { key: 'metrics', label: `Metrics (${incident.metrics_history?.length || 0})` },
+                { key: 'traces', label: `OTel Traces (${incident.traces?.length || 0})` },
+                { key: 'agents', label: `Agent Runs (${incident.agent_executions?.length || 0})` }
+              ].map((t) => (
+                <button
+                  key={t.key}
+                  onClick={() => setActiveTab(t.key)}
+                  className={`px-3 py-1.5 rounded-lg text-xs font-medium transition-all ${
+                    activeTab === t.key
+                      ? 'bg-blue-600/20 text-blue-300 border border-blue-500/30'
+                      : 'text-slate-400 hover:text-slate-200 hover:bg-slate-800/60'
+                  }`}
+                >
+                  {t.label}
+                </button>
               ))}
             </div>
+
+            {activeTab === 'evidence' && (
+              <div className="space-y-3">
+                {evidenceList.map((ev, idx) => (
+                  <div key={idx} className="p-3.5 rounded-lg bg-slate-900/40 border border-slate-800/80 text-xs font-mono space-y-1">
+                    <div className="flex items-center justify-between text-[11px]">
+                      <span className="text-cyan-400 font-semibold">{ev.type}</span>
+                      <span className="text-emerald-400">Observed Telemetry</span>
+                    </div>
+                    <div className="text-slate-300">{ev.evidence}</div>
+                  </div>
+                ))}
+                {evidenceList.length === 0 && (
+                  <div className="py-8 text-center text-xs text-slate-500 font-mono">No RCA evidence items recorded yet.</div>
+                )}
+              </div>
+            )}
+
+            {activeTab === 'logs' && (
+              <div className="space-y-2 max-h-80 overflow-y-auto font-mono text-[11px]">
+                {(incident.logs || []).map((l, idx) => (
+                  <div key={idx} className="p-2.5 rounded bg-slate-950/70 border border-slate-800/80 text-slate-300">
+                    <span className="text-indigo-400 mr-2">[{l.source}]</span>
+                    {l.line}
+                  </div>
+                ))}
+                {(!incident.logs || incident.logs.length === 0) && (
+                  <div className="py-8 text-center text-slate-500">No error logs captured in window.</div>
+                )}
+              </div>
+            )}
+
+            {activeTab === 'metrics' && (
+              <div className="h-64">
+                {incident.metrics_history?.length > 0 ? (
+                  <ResponsiveContainer width="100%" height="100%">
+                    <AreaChart data={incident.metrics_history}>
+                      <CartesianGrid strokeDasharray="3 3" stroke="#1F2937" />
+                      <XAxis dataKey="time" stroke="#64748B" fontSize={11} />
+                      <YAxis stroke="#64748B" fontSize={11} domain={[0, 100]} />
+                      <Tooltip contentStyle={{ backgroundColor: '#111827', borderColor: '#374151', fontSize: '12px' }} />
+                      <Area type="monotone" dataKey="cpu" name="CPU %" stroke="#3B82F6" fill="#3B82F6" fillOpacity={0.2} isAnimationActive={false} />
+                      <Area type="monotone" dataKey="memory" name="Memory %" stroke="#6366F1" fill="#6366F1" fillOpacity={0.15} isAnimationActive={false} />
+                    </AreaChart>
+                  </ResponsiveContainer>
+                ) : (
+                  <div className="h-full flex items-center justify-center text-xs text-slate-500 font-mono">
+                    No metric history samples buffered yet.
+                  </div>
+                )}
+              </div>
+            )}
+
+            {activeTab === 'traces' && (
+              <div className="space-y-2 max-h-80 overflow-y-auto font-mono text-[11px]">
+                {(incident.traces || []).map((tr, idx) => (
+                  <div key={idx} className="p-2.5 rounded bg-slate-900/60 border border-slate-800 flex items-center justify-between">
+                    <div>
+                      <span className="text-cyan-400">{tr.operation}</span>
+                      <span className="text-slate-500 ml-2">trace={tr.trace_id?.slice(0, 12)}</span>
+                    </div>
+                    <div className="flex items-center gap-3">
+                      <span className={tr.status_code >= 500 ? 'text-rose-400' : 'text-emerald-400'}>HTTP {tr.status_code}</span>
+                      <span className="text-slate-300">{tr.duration_ms}ms</span>
+                    </div>
+                  </div>
+                ))}
+                {(!incident.traces || incident.traces.length === 0) && (
+                  <div className="py-8 text-center text-slate-500">No OpenTelemetry spans recorded yet.</div>
+                )}
+              </div>
+            )}
+
+            {activeTab === 'agents' && (
+              <div className="space-y-2 max-h-80 overflow-y-auto text-xs">
+                {(incident.agent_executions || []).map((ar) => (
+                  <div key={ar.id} className="p-3 rounded bg-slate-900/60 border border-slate-800 flex items-start justify-between gap-3">
+                    <div>
+                      <div className="font-semibold text-indigo-300">{ar.agent_name}</div>
+                      <div className="text-[11px] text-slate-400 mt-0.5">{ar.output_summary}</div>
+                    </div>
+                    <div className="text-right font-mono text-[11px] flex-shrink-0">
+                      <div className="text-emerald-400">{ar.status}</div>
+                      <div className="text-slate-500">{ar.duration_ms}ms</div>
+                    </div>
+                  </div>
+                ))}
+                {(!incident.agent_executions || incident.agent_executions.length === 0) && (
+                  <div className="py-8 text-center text-slate-500 font-mono">No agent executions recorded for this incident yet.</div>
+                )}
+              </div>
+            )}
           </div>
 
-          {/* Correlated Alerts List */}
+          {/* Correlated Alerts */}
           <div className="nexus-card p-6">
             <h2 className="text-sm font-bold text-slate-100 mb-3 flex items-center gap-2">
               <Activity className="w-4 h-4 text-amber-400" />
               Correlated Anomaly Alerts ({incident.alerts?.length || 0})
             </h2>
-
             <div className="divide-y divide-slate-800/60">
               {(incident.alerts || []).map((alert) => (
                 <div key={alert.id} className="py-3 flex items-center justify-between text-xs">
                   <div>
                     <div className="font-semibold text-slate-200">{alert.title}</div>
                     <div className="text-[11px] text-slate-400 font-mono mt-0.5">
-                      Metric: {alert.metric_name} • Current: <span className="text-amber-400">{alert.current_value}</span> (Baseline: {alert.baseline_value || '25.0'})
+                      Metric: {alert.metric_name} • Observed: <span className="text-amber-400">{alert.current_value}</span>
+                      {alert.baseline_value != null ? ` (Baseline: ${alert.baseline_value})` : ''}
                     </div>
                   </div>
                   <span className="font-mono text-xs px-2 py-0.5 rounded bg-amber-500/10 text-amber-400 border border-amber-500/20">
@@ -261,26 +410,27 @@ export default function IncidentIntelligence() {
           </div>
         </div>
 
-        {/* Right Column: Remediation Actions & Timeline */}
+        {/* Right Column: Remediation, Approvals & Timeline */}
         <div className="space-y-6">
-          {/* Autonomous Remediation & Human Approval Console */}
           <div className="nexus-card p-6 border-t-2 border-t-emerald-500">
             <div className="flex items-center justify-between mb-3">
               <h2 className="text-sm font-bold text-slate-100 flex items-center gap-2">
                 <ShieldCheck className="w-4 h-4 text-emerald-400" />
                 Remediation Plan
               </h2>
-              <span className={`text-[10px] font-mono px-2 py-0.5 rounded uppercase font-semibold ${
-                incident.remediation_plan?.risk_level === 'HIGH' ? 'bg-red-500/10 text-red-400' : 'bg-amber-500/10 text-amber-400'
-              }`}>
-                Risk: {incident.remediation_plan?.risk_level || 'MEDIUM'}
-              </span>
+              {incident.remediation_plan && (
+                <span className={`text-[10px] font-mono px-2 py-0.5 rounded uppercase font-semibold ${
+                  incident.remediation_plan.risk_level === 'HIGH' ? 'bg-red-500/10 text-red-400' : 'bg-amber-500/10 text-amber-400'
+                }`}>
+                  Risk: {incident.remediation_plan.risk_level}
+                </span>
+              )}
             </div>
 
             {incident.remediation_plan ? (
               <div className="space-y-4 text-xs">
                 <div>
-                  <span className="text-slate-500 text-[11px] uppercase tracking-wider block">Target Action</span>
+                  <span className="text-slate-500 text-[11px] uppercase tracking-wider block">Allowlisted Action</span>
                   <div className="font-mono text-emerald-400 font-semibold text-sm mt-0.5">
                     {incident.remediation_plan.action}
                   </div>
@@ -291,25 +441,20 @@ export default function IncidentIntelligence() {
 
                 <div>
                   <span className="text-slate-500 text-[11px] uppercase tracking-wider block">Verification Criteria</span>
-                  <div className="text-slate-300 mt-0.5">
-                    {incident.remediation_plan.verification_criteria || 'Independent telemetry verification within dynamic envelope.'}
-                  </div>
+                  <div className="text-slate-300 mt-0.5">{incident.remediation_plan.verification_criteria}</div>
                 </div>
 
                 <div>
                   <span className="text-slate-500 text-[11px] uppercase tracking-wider block">Rollback Strategy</span>
-                  <div className="text-slate-400 font-mono text-[11px] mt-0.5">
-                    {incident.remediation_plan.rollback_procedure || 'Revert to prior container image tag.'}
-                  </div>
+                  <div className="text-slate-400 font-mono text-[11px] mt-0.5">{incident.remediation_plan.rollback_procedure}</div>
                 </div>
 
-                {/* Approval Buttons */}
                 {incident.status === 'AWAITING_APPROVAL' && (
                   <div className="pt-3 border-t border-slate-800 flex items-center gap-2">
                     <button
                       onClick={handleApprove}
                       disabled={actionLoading}
-                      className="flex-1 py-2 px-3 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white font-medium text-xs transition-all shadow-md shadow-emerald-600/20 disabled:opacity-50"
+                      className="flex-1 py-2 px-3 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white font-medium text-xs transition-all disabled:opacity-50"
                     >
                       {actionLoading ? 'Executing...' : 'Approve & Execute'}
                     </button>
@@ -326,24 +471,41 @@ export default function IncidentIntelligence() {
                 {incident.status === 'RESOLVED' && (
                   <div className="p-3 rounded-lg bg-emerald-950/40 border border-emerald-800/80 text-emerald-300 text-xs font-mono flex items-center gap-2">
                     <CheckCircle2 className="w-4 h-4 text-emerald-400 flex-shrink-0" />
-                    Recovery verified. System stabilized within healthy baseline.
+                    Independent recovery verification passed.
                   </div>
                 )}
               </div>
             ) : (
-              <div className="py-6 text-center text-slate-500 text-xs">
-                No active remediation plan pending.
-              </div>
+              <div className="py-6 text-center text-slate-500 text-xs">No remediation plan generated yet.</div>
             )}
           </div>
 
-          {/* Incident Timeline Events */}
+          {/* Real Execution & Verification Output */}
+          {incident.executions?.length > 0 && (
+            <div className="nexus-card p-6 space-y-3">
+              <h2 className="text-sm font-bold text-slate-100 flex items-center gap-2">
+                <Terminal className="w-4 h-4 text-cyan-400" />
+                Execution & Verification Logs
+              </h2>
+              {incident.executions.map((ex) => (
+                <div key={ex.id} className="p-3 rounded-lg bg-slate-950/80 border border-slate-800 text-[11px] font-mono space-y-1.5">
+                  <div className="flex justify-between">
+                    <span className="text-emerald-400">{ex.action} ({ex.status})</span>
+                    <span className="text-slate-500">{ex.duration_ms}ms • exit={ex.exit_code}</span>
+                  </div>
+                  {ex.stdout && <div className="text-slate-300">{ex.stdout}</div>}
+                  {ex.stderr && <div className="text-rose-400">{ex.stderr}</div>}
+                </div>
+              ))}
+            </div>
+          )}
+
+          {/* Timeline */}
           <div className="nexus-card p-6">
             <h2 className="text-sm font-bold text-slate-100 mb-4 flex items-center gap-2">
               <Clock className="w-4 h-4 text-blue-400" />
-              Chronological Investigation Timeline
+              Investigation Timeline
             </h2>
-
             <div className="relative pl-6 space-y-4 border-l border-slate-800">
               {(incident.events || []).map((ev) => (
                 <div key={ev.id} className="relative text-xs">
@@ -351,7 +513,7 @@ export default function IncidentIntelligence() {
                   <div className="font-semibold text-slate-200">{ev.type}</div>
                   <div className="text-slate-400 mt-0.5">{ev.message}</div>
                   <div className="text-[10px] text-slate-500 font-mono mt-1">
-                    {ev.created_at ? new Date(ev.created_at).toLocaleTimeString() : 'Recent'} • Agent: {ev.agent || 'Orchestrator'}
+                    {ev.created_at ? new Date(ev.created_at).toLocaleTimeString() : 'N/A'} • {ev.agent || 'Orchestrator'}
                   </div>
                 </div>
               ))}

@@ -1,4 +1,4 @@
-import React from 'react';
+import React, { useState } from 'react';
 import { NavLink, Outlet } from 'react-router-dom';
 import {
   LayoutDashboard,
@@ -15,7 +15,9 @@ import {
   Radio,
   CheckCircle2,
   AlertTriangle,
-  XCircle
+  LogIn,
+  LogOut,
+  Lock
 } from 'lucide-react';
 import { useApp } from '../context/AppContext';
 
@@ -34,13 +36,54 @@ const NAV_ITEMS = [
 ];
 
 export default function MainLayout() {
-  const { wsConnected, notifications, integrationsHealth } = useApp();
+  const {
+    wsConnected,
+    notifications,
+    integrationsHealth,
+    currentUser,
+    loginUser,
+    logoutUser
+  } = useApp();
+
+  const [showLoginModal, setShowLoginModal] = useState(false);
+  const [username, setUsername] = useState('admin');
+  const [password, setPassword] = useState('');
+  const [authError, setAuthError] = useState('');
+  const [submitting, setSubmitting] = useState(false);
+
+  const handleLogin = async (e) => {
+    e.preventDefault();
+    setAuthError('');
+    setSubmitting(true);
+    try {
+      await loginUser(username, password);
+      setShowLoginModal(false);
+      setPassword('');
+    } catch (err) {
+      setAuthError(err.response?.data?.detail || 'Authentication failed');
+    } finally {
+      setSubmitting(false);
+    }
+  };
+
+  const getHealthDot = (id) => {
+    const item = integrationsHealth.find((i) => i.id === id);
+    if (!item) return 'bg-slate-500';
+    return item.connected ? 'bg-emerald-400' : 'bg-amber-400';
+  };
+
+  const getHealthText = (id) => {
+    const item = integrationsHealth.find((i) => i.id === id);
+    if (!item) return 'Checking';
+    return item.status;
+  };
+
+  const initials = (currentUser?.username || 'OP').slice(0, 2).toUpperCase();
 
   return (
     <div className="flex h-screen bg-[#0B0F19] text-slate-100 overflow-hidden font-sans">
       {/* Sidebar Navigation */}
       <aside className="w-64 bg-[#0E1322] border-r border-slate-800/80 flex flex-col z-20 select-none">
-        {/* Brand Header */}
         <div className="h-16 flex items-center px-6 border-b border-slate-800/80 gap-3">
           <div className="w-9 h-9 rounded-lg bg-gradient-to-br from-blue-600 via-indigo-600 to-cyan-500 flex items-center justify-center shadow-lg shadow-blue-500/20">
             <Radio className="w-5 h-5 text-white animate-pulse" />
@@ -53,7 +96,6 @@ export default function MainLayout() {
           </div>
         </div>
 
-        {/* Navigation Links */}
         <nav className="flex-1 overflow-y-auto py-4 px-3 space-y-1">
           {NAV_ITEMS.map((item) => {
             const Icon = item.icon;
@@ -77,10 +119,9 @@ export default function MainLayout() {
           })}
         </nav>
 
-        {/* Workspace Health Indicator */}
         <div className="p-4 border-t border-slate-800/80 bg-slate-900/40">
           <div className="flex items-center justify-between text-xs mb-2">
-            <span className="text-slate-400">Stream Connection</span>
+            <span className="text-slate-400">WebSocket Stream</span>
             <span className="flex items-center gap-1.5 font-mono text-[11px]">
               <span
                 className={`w-2 h-2 rounded-full ${
@@ -88,54 +129,72 @@ export default function MainLayout() {
                 }`}
               />
               <span className={wsConnected ? 'text-emerald-400' : 'text-rose-400'}>
-                {wsConnected ? 'LIVE' : 'STANDBY'}
+                {wsConnected ? 'LIVE' : 'RECONNECTING'}
               </span>
             </span>
           </div>
           <div className="text-[11px] text-slate-500 font-mono truncate">
-            Core: 13 Autonomous Agents
+            LangGraph Core: 13 Agents
           </div>
         </div>
       </aside>
 
       {/* Main Content Area */}
       <div className="flex-1 flex flex-col min-w-0 overflow-hidden">
-        {/* Top Header Bar */}
         <header className="h-16 bg-[#0E1322]/80 backdrop-blur-md border-b border-slate-800/80 px-8 flex items-center justify-between z-10">
           <div className="flex items-center gap-4">
             <div className="flex items-center gap-2 px-3 py-1 bg-slate-800/60 rounded-full border border-slate-700/60 text-xs font-mono text-slate-300">
-              <span className="w-2 h-2 rounded-full bg-cyan-400 animate-ping" />
+              <span className={`w-2 h-2 rounded-full ${wsConnected ? 'bg-cyan-400 animate-ping' : 'bg-amber-400'}`} />
               <span>Real-Time Observability Engine</span>
             </div>
-            <div className="hidden md:flex items-center gap-3 text-xs text-slate-400 font-mono">
-              <span className="flex items-center gap-1">
-                <span className="w-1.5 h-1.5 rounded-full bg-blue-400" /> PromQL: Active
+            <div className="hidden lg:flex items-center gap-3 text-xs text-slate-400 font-mono">
+              <span className="flex items-center gap-1.5">
+                <span className={`w-1.5 h-1.5 rounded-full ${getHealthDot('prometheus')}`} />
+                Prometheus: {getHealthText('prometheus')}
               </span>
-              <span className="flex items-center gap-1">
-                <span className="w-1.5 h-1.5 rounded-full bg-indigo-400" /> Loki: LogQL
+              <span className="flex items-center gap-1.5">
+                <span className={`w-1.5 h-1.5 rounded-full ${getHealthDot('loki')}`} />
+                Loki: {getHealthText('loki')}
               </span>
-              <span className="flex items-center gap-1">
-                <span className="w-1.5 h-1.5 rounded-full bg-emerald-400" /> Docker: Online
+              <span className="flex items-center gap-1.5">
+                <span className={`w-1.5 h-1.5 rounded-full ${getHealthDot('docker')}`} />
+                Docker: {getHealthText('docker')}
               </span>
             </div>
           </div>
 
-          <div className="flex items-center gap-4">
+          <div className="flex items-center gap-3">
             <div className="text-right">
-              <div className="text-sm font-semibold text-slate-200">Darshitha S R</div>
-              <div className="text-[11px] text-blue-400 font-mono">Senior AIOps Engineer</div>
+              <div className="text-sm font-semibold text-slate-200">{currentUser.username}</div>
+              <div className="text-[11px] text-blue-400 font-mono uppercase">
+                {currentUser.role} {currentUser.authenticated ? '• JWT' : '• Dev Session'}
+              </div>
             </div>
             <div className="w-9 h-9 rounded-full bg-gradient-to-tr from-blue-600 to-indigo-600 flex items-center justify-center font-bold text-sm text-white shadow-md border border-slate-700">
-              DS
+              {initials}
             </div>
+            {currentUser.authenticated ? (
+              <button
+                onClick={logoutUser}
+                title="Sign Out"
+                className="p-2 rounded-lg bg-slate-800/80 hover:bg-slate-700 border border-slate-700 text-slate-300 text-xs"
+              >
+                <LogOut className="w-4 h-4" />
+              </button>
+            ) : (
+              <button
+                onClick={() => setShowLoginModal(true)}
+                className="px-3 py-1.5 rounded-lg bg-blue-600/20 hover:bg-blue-600/30 border border-blue-500/30 text-blue-300 text-xs font-medium flex items-center gap-1.5"
+              >
+                <LogIn className="w-3.5 h-3.5" /> Sign In
+              </button>
+            )}
           </div>
         </header>
 
-        {/* Page Content Viewport */}
         <main className="flex-1 overflow-y-auto p-8 relative">
           <Outlet />
 
-          {/* Toast Notification Stack */}
           <div className="fixed bottom-6 right-6 z-50 flex flex-col gap-2 max-w-sm pointer-events-none">
             {notifications.map((notif) => (
               <div
@@ -165,6 +224,60 @@ export default function MainLayout() {
           </div>
         </main>
       </div>
+
+      {/* JWT Login Modal */}
+      {showLoginModal && (
+        <div className="fixed inset-0 z-50 bg-black/70 backdrop-blur-sm flex items-center justify-center p-4">
+          <div className="nexus-card p-6 max-w-sm w-full space-y-4">
+            <div className="flex items-center justify-between pb-3 border-b border-slate-800">
+              <h3 className="text-sm font-bold text-slate-100 flex items-center gap-2">
+                <Lock className="w-4 h-4 text-blue-400" /> Operator Authentication (JWT)
+              </h3>
+              <button
+                onClick={() => setShowLoginModal(false)}
+                className="text-slate-400 hover:text-white text-xs px-2 py-1 rounded bg-slate-800"
+              >
+                ✕
+              </button>
+            </div>
+            <form onSubmit={handleLogin} className="space-y-3 text-xs">
+              <div>
+                <label className="text-slate-400 block mb-1">Username</label>
+                <input
+                  type="text"
+                  value={username}
+                  onChange={(e) => setUsername(e.target.value)}
+                  className="w-full bg-slate-900 border border-slate-700 rounded-lg px-3 py-2 text-slate-200 focus:outline-none focus:border-blue-500"
+                  required
+                />
+              </div>
+              <div>
+                <label className="text-slate-400 block mb-1">Password</label>
+                <input
+                  type="password"
+                  value={password}
+                  onChange={(e) => setPassword(e.target.value)}
+                  placeholder="Default: nexus_admin_2026"
+                  className="w-full bg-slate-900 border border-slate-700 rounded-lg px-3 py-2 text-slate-200 focus:outline-none focus:border-blue-500"
+                  required
+                />
+              </div>
+              {authError && (
+                <div className="p-2 rounded bg-rose-500/10 border border-rose-500/30 text-rose-300">
+                  {authError}
+                </div>
+              )}
+              <button
+                type="submit"
+                disabled={submitting}
+                className="w-full py-2 rounded-lg bg-blue-600 hover:bg-blue-500 text-white font-semibold transition-all disabled:opacity-50"
+              >
+                {submitting ? 'Authenticating...' : 'Authenticate & Issue JWT'}
+              </button>
+            </form>
+          </div>
+        </div>
+      )}
     </div>
   );
 }

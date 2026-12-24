@@ -73,10 +73,54 @@
 | `GET` | `/api/integrations/status` | Concurrent live health probes for Prometheus, Loki, Docker, OTel, Blackbox, K8s, Ollama |
 | `PUT` | `/api/integrations/{integration_id}` | Update and persist integration endpoint URL |
 
----
+## 8. RIO 2.0 Implemented Endpoints
 
-## Planned RIO 2.0 API Extensions
-- `POST /api/nodes/register`, `POST /api/nodes/heartbeat`, `POST /api/nodes/telemetry`, `GET /api/nodes/{id}/processes` (Phase 3–4)
-- `GET /api/databases/`, `POST /api/databases/`, `GET /api/databases/{id}/metrics` (Phase 5)
-- `GET /api/network/matrix`, `POST /api/network/probe` (Phase 7)
-- `POST /api/chaos/experiments/run`, `GET /api/chaos/experiments` (Phase 11)
+### Multi-Node RIO Agents (`/api/nodes`)
+| Method | Path | Description | Auth |
+|---|---|---|---|
+| `POST` | `/api/nodes/register` | Register remote Windows/Linux node & issue one-time token (stored as SHA-256 hash) | User |
+| `POST` | `/api/nodes/heartbeat` | Receive live heartbeat + node metadata from `rio_agent.py` | Node Bearer Token |
+| `POST` | `/api/nodes/telemetry` | Ingest host metrics & top OS processes from remote `rio_agent.py` | Node Bearer Token |
+| `GET` | `/api/nodes/` | List registered nodes, OS platform, status (`ONLINE`/`OFFLINE`), last heartbeat | Public |
+| `GET` | `/api/nodes/{node_name}/history` | Retrieve time-series `NodeMetricsSnapshot` history | Public |
+| `DELETE` | `/api/nodes/{node_id}` | Remove registered node | User |
+
+### Application & Process Explorer (`/api/applications`)
+| Method | Path | Description |
+|---|---|---|
+| `GET` | `/api/applications/processes` | Real OS process telemetry (`pid`, `cpu_percent`, `memory_mb`, `status`, `uptime_seconds`) |
+| `GET` | `/api/applications/processes/{process_name}/history` | Rolling CPU/Memory history + SQL snapshots for a process |
+| `GET` | `/api/applications/services` | OS background service states (`win_service_iter` / `systemctl`) |
+| `GET` | `/api/applications/watched` | List applications watched for unexpected exit/crash |
+| `POST` | `/api/applications/watched` | Register a critical application on crash watchlist |
+| `DELETE` | `/api/applications/watched/{watch_id}` | Remove watched application |
+
+### Database Monitoring (`/api/databases`)
+| Method | Path | Description |
+|---|---|---|
+| `GET` | `/api/databases/` | List configured DB targets & statuses (no credentials returned) |
+| `POST` | `/api/databases/` | Register read-only PostgreSQL/MySQL/Redis/MongoDB/SQLite target (`password_env_var` only) |
+| `POST` | `/api/databases/{db_id}/probe` | Execute immediate read-only connectivity/latency/storage probe |
+| `DELETE` | `/api/databases/{db_id}` | Remove database target |
+
+### Network Intelligence (`/api/network`)
+| Method | Path | Description |
+|---|---|---|
+| `GET` | `/api/network/interfaces` | Real host network interfaces, IPv4s, RX/TX MB, drop counters |
+| `GET` | `/api/network/probes` | Recent DNS/TCP/ICMP probes persisted in SQL |
+| `POST` | `/api/network/probe` | Execute on-demand DNS resolution, TCP port check, and ICMP ping probe |
+| `POST` | `/api/network/traceroute` | Execute validated traceroute/tracert diagnostic against host |
+
+### Isolated Chaos Lab & Research Evaluation (`/api/chaos`)
+| Method | Path | Description |
+|---|---|---|
+| `GET` | `/api/chaos/scenarios` | Catalog of isolated non-production test scenarios (`CONTROLLED_TEST_ENVIRONMENT`) |
+| `GET` | `/api/chaos/experiments` | List persisted `ChaosExperiment` MTTD/MTTR/RCA records |
+| `POST` | `/api/chaos/experiments/run` | Execute isolated chaos test (`cpu_overload`, `memory_pressure`, `database_unavailability`, `endpoint_outage`, `dependency_cascade`, `agent_disconnection`) |
+| `GET` | `/api/chaos/benchmark` | Return 4-stage comparative AIOps benchmark matrix (`CONTROLLED_LABELED_BENCHMARK`) |
+| `POST` | `/api/chaos/benchmark/run` | Re-run comparative benchmark & update `docs/RESEARCH_RESULTS.md` |
+
+### Additional Kubernetes Endpoints (`/api/infrastructure/kubernetes`)
+- `GET /api/infrastructure/kubernetes/namespaces`
+- `GET /api/infrastructure/kubernetes/deployments`
+- `GET /api/infrastructure/kubernetes/services`

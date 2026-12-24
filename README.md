@@ -127,19 +127,23 @@ NEW ➔ INVESTIGATING ➔ RCA_COMPLETED ➔ AWAITING_APPROVAL ➔ REMEDIATING �
 
 ---
 
-## 5. Enterprise React Frontend (11 Pages)
+## 5. Enterprise React Frontend (15 Pages)
 
 1. **Command Center**: Executive KPI tiles, cluster CPU/Memory sparklines, P95 latency charts, active incident ticker, and chaos injection simulator.
-2. **Live Infrastructure**: Connected host inventory and Docker containers grid with CPU/Memory progress bars and container restart controls.
-3. **Incident Management**: Multi-facet filterable incident table with search, severity badges, and one-click drilldown.
-4. **Incident Intelligence**: Deep-dive console: incident overview, timeline, concrete supporting evidence cards, verified logs, RCA hypothesis, and remediation preview.
-5. **AI Agent Control Center**: Interactive React Flow canvas depicting all 13 agents with pulsing states, tasks, and execution duration stats.
-6. **Service Dependency Map**: Drag-and-drop interactive topological graph with incident heatmaps and affected node highlights.
-7. **Autonomous Remediation**: Structured plan review, risk level breakdown, Approve / Reject controls, and live execution terminal.
-8. **Knowledge Intelligence**: ChromaDB `it_runbooks` browser and semantic vector similarity search tester.
-9. **AIOps Analytics**: MTTD, MTTR, weekly incident frequency charts, and resolution success rates.
-10. **Audit Trail**: Searchable chronological log of all agent tool calls, approval decisions, and infrastructure commands.
-11. **Integrations Console**: Connection test bench for Prometheus, Loki, Docker, and OpenTelemetry.
+2. **Live Infrastructure**: Connected local + remote multi-node RIO agent registration (`node_agent/rio_agent.py`), heartbeat status, Blackbox HTTP/SSL probes, Docker containers, and Kubernetes pod status.
+3. **Application Explorer**: Live OS process CPU/Memory attribution (`psutil`), per-process historical charts, OS service monitor, and critical application crash watchlists.
+4. **Database Explorer**: Read-only PostgreSQL, MySQL/MariaDB, Redis, MongoDB, and SQLite connectivity, latency, active connection, and storage probes.
+5. **Network Explorer**: Host network interfaces, DNS resolution, TCP socket checks, ICMP latency/packet loss, and traceroute diagnostics.
+6. **Incident Management**: Multi-facet filterable incident table with search, severity badges, and one-click drilldown.
+7. **Incident Intelligence**: Deep-dive console: incident overview, timeline, concrete supporting evidence cards, verified logs, dependency-ranked RCA hypothesis, and remediation preview.
+8. **AI Agent Control Center**: Interactive React Flow canvas depicting all 13 agents with pulsing states, tasks, and execution duration stats.
+9. **Service Dependency Map**: Drag-and-drop interactive topological graph (`NetworkX` ranking backend + React Flow UI) with incident heatmaps and affected node highlights.
+10. **Autonomous Remediation**: Structured plan review, risk level breakdown, Approve / Reject / Compensating Rollback controls, and live execution terminal.
+11. **Knowledge Intelligence**: ChromaDB `it_runbooks` browser and semantic vector similarity search tester.
+12. **AIOps Analytics**: Real DB-computed MTTD, MTTR, incident frequency charts, resolution success rates, plus clearly labeled Controlled Labeled Benchmark matrix.
+13. **Chaos & Research Lab**: Isolated non-production failure injection (`CONTROLLED_TEST_ENVIRONMENT`) and 4-stage AIOps comparative evaluation (`docs/RESEARCH_RESULTS.md`).
+14. **Audit Trail**: Searchable chronological log of all agent tool calls, approval decisions, and infrastructure commands.
+15. **Integrations Console**: Connection test bench for Prometheus, Loki, Docker, OpenTelemetry, Kubernetes, and Ollama.
 
 ---
 
@@ -149,7 +153,7 @@ NEW ➔ INVESTIGATING ➔ RCA_COMPLETED ➔ AWAITING_APPROVAL ➔ REMEDIATING �
 
 - Python 3.10+ (tested on Python 3.11, 3.12, 3.13)
 - Node.js 18+ and npm
-- Docker Desktop (optional, for Prometheus/Loki/cAdvisor monitoring stack)
+- Optional 100% FOSS Integrations: Docker Engine, PostgreSQL, Redis, Ollama (local LLM), Prometheus, Grafana Loki
 
 ### 1. Backend Setup
 
@@ -162,7 +166,7 @@ cd Autonomous_Incident_Resolution
 pip install -r requirements.txt
 
 # Launch FastAPI Server
-python -m uvicorn backend.main:app --host 0.0.0.0 --port 8000 --reload
+python -m uvicorn backend.main:app --host 0.0.0.0 --port 8000
 ```
 - API Docs: `http://localhost:8000/docs`
 - Health Endpoint: `http://localhost:8000/health`
@@ -177,27 +181,36 @@ npm run dev
 ```
 - Dashboard: `http://localhost:3000`
 
-### 3. Full Observability Stack (Prometheus, Loki, Node Exporter, cAdvisor)
+### 3. Remote Multi-Node Agent (Optional Remote Hosts)
+
+```bash
+# Register node via UI or POST /api/nodes/register to obtain <NODE_TOKEN>
+pip install -r node_agent/requirements.txt
+python node_agent/rio_agent.py --controller http://<CONTROLLER_IP>:8000 --node-name <HOST_NAME> --token <NODE_TOKEN>
+```
+
+### 4. Full Observability Stack (Prometheus, Loki, Node Exporter, cAdvisor)
 
 ```bash
 docker-compose -f infrastructure/docker-compose.monitoring.yml up -d
 ```
-- Prometheus: `http://localhost:9090`
-- Loki: `http://localhost:3100`
-- Node Exporter: `http://localhost:9100`
 
 ---
 
-## 7. Running Tests
+## 7. Running Automated Tests & Research Benchmark
 
 ```bash
 python tests/run_tests.py
+python tests/test_phase2_core.py
+python tests/test_phase3_4_nodes_apps.py
+python tests/test_phase5_6_7_db_k8s_net.py
+python tests/test_phase8_9_ml_rca.py
+python tests/test_phase10_remediation_rollback.py
+python tests/test_phase11_chaos_benchmark.py
+python evaluation/run_benchmark.py
 ```
-Validates:
-1. Database schema creation & seeding
-2. ChromaDB RAG semantic vector similarity search
-3. Statistical dynamic baselining (IQR / Modified Z-Score)
-4. Scikit-Learn Isolation Forest multivariate anomaly detection
+
+See [docs/RESEARCH_RESULTS.md](docs/RESEARCH_RESULTS.md) for measured empirical outputs comparing Static Thresholds, Statistical/ML Detection (IQR/MAD + CUSUM + Isolation Forest), Dependency-Aware RCA, and the Full RIO Workflow.
 
 ---
 

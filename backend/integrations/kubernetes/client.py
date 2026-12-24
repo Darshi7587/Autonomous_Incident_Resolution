@@ -9,9 +9,9 @@ logger = logging.getLogger("nexus.integrations.kubernetes")
 
 class KubernetesClient:
     """
-    Real Kubernetes API client.
-    Uses configured KUBERNETES_API_URL or in-cluster ServiceAccount token.
-    Never returns fabricated pods or worker nodes when disconnected.
+    Real Kubernetes API client supporting pods, deployments, services, namespaces,
+    CrashLoopBackOff detection, and node resource pressure checks.
+    Never fabricates pods or nodes when disconnected.
     """
     def __init__(self, api_server: Optional[str] = None):
         self.token_path = "/var/run/secrets/kubernetes.io/serviceaccount/token"
@@ -55,8 +55,20 @@ class KubernetesClient:
                 "error": str(e)
             }
 
+    def list_namespaces(self) -> List[str]:
+        if not self.api_server:
+            return []
+        try:
+            with httpx.Client(timeout=3.0, verify=False) as client:
+                resp = client.get(f"{self.api_server.rstrip('/')}/api/v1/namespaces", headers=self._get_headers())
+                if resp.status_code == 200:
+                    return [i["metadata"]["name"] for i in resp.json().get("items", [])]
+        except Exception:
+            pass
+        return []
+
     def list_pods(self, namespace: str = "default") -> List[Dict[str, Any]]:
-        """List real pods from Kubernetes API if connected, otherwise empty list."""
+        """List real pods and detect CrashLoopBackOff / Pending / readiness failures."""
         if not self.api_server:
             return []
         try:
@@ -67,18 +79,24 @@ class KubernetesClient:
                 )
                 if resp.status_code != 200:
                     return []
-                items = resp.json().get("items", [])
                 pods = []
-                for p in items:
+                for p in resp.json().get("items", []):
                     meta = p.get("metadata", {})
                     status = p.get("status", {})
                     c_statuses = status.get("containerStatuses", [])
                     restarts = sum(cs.get("restartCount", 0) for cs in c_statuses)
                     ready_count = sum(1 for cs in c_statuses if cs.get("ready"))
+                    waiting_reasons = [
+                        cs.get("state", {}).get("waiting", {}).get("reason")
+                        for cs in c_statuses
+                        if cs.get("state", {}).get("waiting")
+                    ]
                     pods.append({
                         "name": meta.get("name"),
                         "namespace": meta.get("namespace", namespace),
                         "status": status.get("phase", "Unknown"),
+                        "waiting_reasons": [r for r in waiting_reasons if r],
+                        "crash_loop": "CrashLoopBackOff" in waiting_reasons,
                         "restarts": restarts,
                         "ready": f"{ready_count}/{len(c_statuses)}",
                         "node": p.get("spec", {}).get("nodeName", "unscheduled"),
@@ -87,6 +105,58 @@ class KubernetesClient:
                 return pods
         except Exception as e:
             logger.debug(f"Failed to list Kubernetes pods: {e}")
+            return []
+
+    def list_deployments(self, namespace: str = "default") -> List[Dict[str, Any]]:
+        """List Kubernetes deployments and detect unavailable replicas."""
+        if not self.api_server:
+            return []
+        try:
+            with httpx.Client(timeout=4.0, verify=False) as client:
+                resp = client.get(
+                    f"{self.api_server.rstrip('/')}/apis/apps/v1/namespaces/{namespace}/deployments",
+                    headers=self._get_headers()
+                )
+                if resp.status_code != 200:
+                    return []
+                deps = []
+                for d in resp.json().get("items", []):
+                    meta = d.get("metadata", {})
+                    spec = d.get("spec", {})
+                    st = d.get("status", {})
+                    deps.append({
+                        "name": meta.get("name"),
+                        "namespace": namespace,
+                        "desired_replicas": spec.get("replicas", 1),
+                        "ready_replicas": st.get("readyReplicas", 0),
+                        "unavailable_replicas": st.get("unavailableReplicas", 0)
+                    })
+                return deps
+        except Exception as e:
+            logger.debug(f"Failed to list Kubernetes deployments: {e}")
+            return []
+
+    def list_services(self, namespace: str = "default") -> List[Dict[str, Any]]:
+        if not self.api_server:
+            return []
+        try:
+            with httpx.Client(timeout=4.0, verify=False) as client:
+                resp = client.get(
+                    f"{self.api_server.rstrip('/')}/api/v1/namespaces/{namespace}/services",
+                    headers=self._get_headers()
+                )
+                if resp.status_code != 200:
+                    return []
+                return [
+                    {
+                        "name": s["metadata"]["name"],
+                        "namespace": namespace,
+                        "type": s["spec"].get("type", "ClusterIP"),
+                        "cluster_ip": s["spec"].get("clusterIP")
+                    }
+                    for s in resp.json().get("items", [])
+                ]
+        except Exception:
             return []
 
     def check_node_pressure(self) -> List[Dict[str, Any]]:

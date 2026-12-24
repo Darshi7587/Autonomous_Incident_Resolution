@@ -177,3 +177,15 @@ def get_k8s_pods(namespace: str = "default"):
 def get_k8s_nodes():
     """Retrieve real Kubernetes node pressure diagnostics if cluster is connected."""
     return k8s_client.check_node_pressure()
+
+
+@router.get("/kubernetes/deployments")
+def get_k8s_deployments(namespace: str = "default"):
+    """Retrieve real Kubernetes deployments if cluster is connected."""
+    return k8s_client.list_deployments(namespace)
+
+
+@router.get("/kubernetes/services")
+def get_k8s_services(namespace: str = "default"):
+    """Retrieve real Kubernetes services if cluster is connected."""
+    return k8s_client.list_services(namespace)

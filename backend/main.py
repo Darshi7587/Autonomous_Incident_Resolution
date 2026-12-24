@@ -11,8 +11,9 @@ from backend.core.telemetry import OpenTelemetryMiddleware, live_telemetry_store
 from backend.core.rate_limiter import RateLimitMiddleware
 from backend.database.session import init_db, SessionLocal
 from backend.database.models import (
-    InfrastructureNode, ServiceDependency, User, MonitoredEndpoint, Incident
+    InfrastructureNode, ServiceDependency, User, MonitoredEndpoint, Incident, DatabaseTarget
 )
+from backend.integrations.databases.monitor import db_monitor
 from backend.monitoring.collector import telemetry_collector
 from backend.monitoring.log_buffer import real_log_buffer
 from backend.monitoring.monitor_loop import monitor_loop
@@ -28,7 +29,11 @@ from backend.api.routers import (
     analytics,
     audit,
     integrations,
-    auth
+    auth,
+    nodes,
+    applications,
+    databases,
+    network
 )
 
 logging.basicConfig(
@@ -105,6 +110,20 @@ def initialize_real_infrastructure():
                 is_healthy=True
             ))
 
+        # 5. Register active local database monitor target if none exist
+        if db.query(DatabaseTarget).count() == 0:
+            probe = db_monitor.probe_target("sqlite", file_path="./data/nexus_ai.db")
+            db.add(DatabaseTarget(
+                name="NEXUS Primary SQLite Store",
+                db_type="sqlite",
+                file_path="./data/nexus_ai.db",
+                status=probe.get("status", "HEALTHY"),
+                latency_ms=probe.get("latency_ms"),
+                storage_mb=probe.get("storage_mb"),
+                details_json=probe.get("details", {}),
+                last_checked=datetime.now(timezone.utc)
+            ))
+
         db.commit()
         logger.info(f"Real infrastructure discovery initialized for host '{host_name}' ({host_info['ip_address']}).")
 
@@ -152,6 +171,10 @@ app.include_router(analytics.router, prefix="/api")
 app.include_router(audit.router, prefix="/api")
 app.include_router(integrations.router, prefix="/api")
 app.include_router(auth.router, prefix="/api")
+app.include_router(nodes.router, prefix="/api")
+app.include_router(applications.router, prefix="/api")
+app.include_router(databases.router, prefix="/api")
+app.include_router(network.router, prefix="/api")
 
 
 @app.websocket("/ws/events")

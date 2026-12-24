@@ -60,13 +60,15 @@ class ContinuousMonitorLoop:
                 orchestrator = get_orchestrator()
                 snapshot = await telemetry_collector.collect_snapshot()
 
-                # Persist captured OTel HTTP spans into trace_spans table
-                with SessionLocal() as db:
-                    live_telemetry_store.flush_spans_to_db(db)
+                # Persist captured OTel HTTP spans into trace_spans table off event loop
+                def _flush_spans():
+                    with SessionLocal() as db:
+                        live_telemetry_store.flush_spans_to_db(db)
+                await asyncio.to_thread(_flush_spans)
 
-                # Collect live host OS processes & check watched critical apps for crashes
-                process_monitor.collect_local_processes(limit=50)
-                crashed_apps = process_monitor.check_watched_applications(host_name)
+                # Collect live host OS processes & check watched critical apps off the asyncio event loop
+                await asyncio.to_thread(process_monitor.collect_local_processes, 50)
+                crashed_apps = await asyncio.to_thread(process_monitor.check_watched_applications, host_name)
                 for app_c in crashed_apps:
                     await self._handle_anomalies(
                         target=app_c["process_name"],
@@ -159,10 +161,10 @@ class ContinuousMonitorLoop:
                 if self._cycle_count % 3 == 0:
                     await self._probe_endpoints_and_sync_nodes(host_name, snapshot, orchestrator)
 
-                # Every 6th cycle (~30s): persist top process samples & refresh OS services list
-                if self._cycle_count % 6 == 0:
-                    process_monitor.collect_local_services(limit=40)
-                    process_monitor.persist_top_process_samples(host_name, top_n=8)
+                # Every 12th cycle (~60s): persist top process samples & refresh OS services list off event loop
+                if self._cycle_count % 12 == 0:
+                    await asyncio.to_thread(process_monitor.collect_local_services, 40)
+                    await asyncio.to_thread(process_monitor.persist_top_process_samples, host_name, 8)
 
             except asyncio.CancelledError:
                 break
@@ -257,11 +259,12 @@ class ContinuousMonitorLoop:
                 if not ep.is_healthy:
                     failed_probes.append((ep.name, ep.url, ep.last_status_code, ep.error_message, ep.last_latency_ms))
 
-            # Probe registered DatabaseTargets (read-only)
+            # Probe registered DatabaseTargets (read-only) off the asyncio event loop
             failed_dbs = []
             for dbt in db.query(DatabaseTarget).all():
                 pwd = os.environ.get(dbt.password_env_var) if dbt.password_env_var else None
-                d_res = db_monitor.probe_target(
+                d_res = await asyncio.to_thread(
+                    db_monitor.probe_target,
                     db_type=dbt.db_type,
                     host=dbt.host,
                     port=dbt.port,

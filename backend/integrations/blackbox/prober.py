@@ -1,6 +1,7 @@
 import ssl
 import socket
 import time
+import asyncio
 import logging
 from datetime import datetime, timezone
 from urllib.parse import urlparse
@@ -45,27 +46,31 @@ class BlackboxProber:
         hostname = parsed.hostname or "localhost"
         port = parsed.port or (443 if parsed.scheme == "https" else 80)
 
-        # 1. DNS Resolution Check
+        # 1. DNS Resolution Check (off event loop)
         dns_resolved = False
         resolved_ip = None
         try:
-            resolved_ip = socket.gethostbyname(hostname)
+            resolved_ip = await asyncio.to_thread(socket.gethostbyname, hostname)
             dns_resolved = True
         except Exception as e:
             logger.debug(f"DNS lookup failed for {hostname}: {e}")
 
-        # 2. SSL Certificate Expiry Check (for HTTPS)
+        # 2. SSL Certificate Expiry Check (off event loop)
+        def _check_ssl_days():
+            ctx = ssl.create_default_context()
+            with socket.create_connection((hostname, port), timeout=2.5) as sock:
+                with ctx.wrap_socket(sock, server_hostname=hostname) as ssock:
+                    cert = ssock.getpeercert()
+                    not_after = cert.get("notAfter")
+                    if not_after:
+                        expiry_dt = datetime.strptime(not_after, "%b %d %H:%M:%S %Y %Z").replace(tzinfo=timezone.utc)
+                        return (expiry_dt - datetime.now(timezone.utc)).days
+            return None
+
         ssl_days_remaining = None
         if parsed.scheme == "https" and dns_resolved:
             try:
-                ctx = ssl.create_default_context()
-                with socket.create_connection((hostname, port), timeout=3.0) as sock:
-                    with ctx.wrap_socket(sock, server_hostname=hostname) as ssock:
-                        cert = ssock.getpeercert()
-                        not_after = cert.get("notAfter")
-                        if not_after:
-                            expiry_dt = datetime.strptime(not_after, "%b %d %H:%M:%S %Y %Z").replace(tzinfo=timezone.utc)
-                            ssl_days_remaining = (expiry_dt - datetime.now(timezone.utc)).days
+                ssl_days_remaining = await asyncio.to_thread(_check_ssl_days)
             except Exception as e:
                 logger.debug(f"SSL inspection skipped/failed for {hostname}: {e}")
 

@@ -15,9 +15,13 @@ class DockerClient:
     strictly parameterized Docker CLI subprocess commands if the Python SDK is absent.
     """
     def __init__(self, base_url: Optional[str] = None):
+        import time as _t
+        self._time = _t
         self.base_url = base_url
         self._client = None
         self._cli_path = shutil.which("docker")
+        self._last_ping_ok: Optional[bool] = None
+        self._last_ping_ts: float = 0.0
         self._init_client()
 
     def _init_client(self):
@@ -52,18 +56,28 @@ class DockerClient:
             return {"ok": False, "code": -1, "stdout": "", "stderr": str(e)}
 
     async def ping(self) -> bool:
-        """Check if Docker Daemon is running and responsive."""
+        """Check if Docker Daemon is running and responsive (10s negative cache avoids CLI stalls)."""
+        now = self._time.time()
+        if self._last_ping_ok is not None and (now - self._last_ping_ts) < 10.0:
+            return self._last_ping_ok
+        ok = False
         if self._client is not None:
             loop = asyncio.get_running_loop()
             try:
-                return bool(await loop.run_in_executor(None, self._client.ping))
+                ok = bool(await loop.run_in_executor(None, self._client.ping))
             except Exception:
-                pass
-        res = await self._run_cli("info", "--format", "{{.ServerVersion}}", timeout=4)
-        return res["ok"] and bool(res["stdout"])
+                ok = False
+        if not ok:
+            res = await self._run_cli("info", "--format", "{{.ServerVersion}}", timeout=2)
+            ok = bool(res["ok"] and res["stdout"])
+        self._last_ping_ok = ok
+        self._last_ping_ts = now
+        return ok
 
     async def list_containers(self, all_containers: bool = True) -> List[Dict[str, Any]]:
         """Discover connected containers and their live status."""
+        if not await self.ping():
+            return []
         if self._client is not None:
             loop = asyncio.get_running_loop()
             try:

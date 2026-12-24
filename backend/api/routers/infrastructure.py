@@ -39,8 +39,9 @@ def get_nodes(db: Session = Depends(get_db)):
 @router.get("/host/live")
 async def get_host_live():
     """Return real-time host identity, CPU, Memory, Disk, Network I/O, and top OS processes."""
+    import asyncio
     identity = telemetry_collector.get_host_identity()
-    metrics = telemetry_collector.collect_host_metrics()
+    metrics = await asyncio.to_thread(telemetry_collector.collect_host_metrics)
     return {"identity": identity, "metrics": metrics}
 
 

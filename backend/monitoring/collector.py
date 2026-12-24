@@ -30,6 +30,10 @@ class RealTelemetryCollector:
 
         self._prev_net = psutil.net_io_counters()
         self._prev_net_ts = time.time()
+        self._cached_prom_connected = False
+        self._cached_prom_ts = 0.0
+        self._cached_top_procs: List[Dict[str, Any]] = []
+        self._cached_top_procs_ts = 0.0
         # Prime psutil cpu_percent so first reading isn't 0.0
         psutil.cpu_percent(interval=None)
 
@@ -68,26 +72,28 @@ class RealTelemetryCollector:
         self._prev_net = net
         self._prev_net_ts = now
 
-        # Top processes by memory/cpu
-        top_processes = []
-        try:
-            procs = []
-            for p in psutil.process_iter(["pid", "name", "cpu_percent", "memory_percent"]):
-                info = p.info
-                if info.get("name"):
-                    procs.append(info)
-            procs.sort(key=lambda x: (x.get("memory_percent") or 0.0), reverse=True)
-            top_processes = [
-                {
-                    "pid": p["pid"],
-                    "name": p["name"],
-                    "cpu_percent": round(p.get("cpu_percent") or 0.0, 2),
-                    "memory_percent": round(p.get("memory_percent") or 0.0, 2)
-                }
-                for p in procs[:8]
-            ]
-        except Exception:
-            pass
+        # Top processes by memory/cpu (cached for 8s to avoid blocking event loop on every poll)
+        if now - self._cached_top_procs_ts > 8.0 or not self._cached_top_procs:
+            try:
+                procs = []
+                for p in psutil.process_iter(["pid", "name", "cpu_percent", "memory_percent"]):
+                    info = p.info
+                    if info.get("name"):
+                        procs.append(info)
+                procs.sort(key=lambda x: (x.get("memory_percent") or 0.0), reverse=True)
+                self._cached_top_procs = [
+                    {
+                        "pid": p["pid"],
+                        "name": p["name"],
+                        "cpu_percent": round(p.get("cpu_percent") or 0.0, 2),
+                        "memory_percent": round(p.get("memory_percent") or 0.0, 2)
+                    }
+                    for p in procs[:8]
+                ]
+                self._cached_top_procs_ts = now
+            except Exception:
+                pass
+        top_processes = self._cached_top_procs
 
         return {
             "cpu": cpu_pct,
@@ -109,12 +115,17 @@ class RealTelemetryCollector:
         Collect a unified real telemetry snapshot from host (psutil), Prometheus (when live),
         and OpenTelemetry request metrics. Appends sample to real history buffer.
         """
-        host_metrics = self.collect_host_metrics()
+        import asyncio
+        host_metrics = await asyncio.to_thread(self.collect_host_metrics)
         app_metrics = live_telemetry_store.get_snapshot(window_seconds=60)
 
-        # Check Prometheus for live PromQL metrics if reachable
-        prom_health = await self.prom_client.check_health()
-        prom_connected = prom_health.get("connected", False)
+        # Check Prometheus for live PromQL metrics (cache reachability 15s to prevent repeated timeouts when offline)
+        now_ts = time.time()
+        if now_ts - self._cached_prom_ts > 15.0:
+            prom_health = await PrometheusClient(timeout=1.2).check_health()
+            self._cached_prom_connected = prom_health.get("connected", False)
+            self._cached_prom_ts = now_ts
+        prom_connected = self._cached_prom_connected
         prom_cpu = None
         prom_mem = None
         prom_err = None

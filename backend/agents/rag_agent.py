@@ -1,3 +1,4 @@
+import asyncio
 import logging
 from datetime import datetime, timezone
 from backend.agents.state import AgentWorkflowState
@@ -22,7 +23,7 @@ class KnowledgeRAGAgent:
         log_hints = " ".join(str(l.get("line", ""))[:80] for l in state.get("log_evidence", [])[:2])
 
         query_text = f"Incident: {title}. Resources: {', '.join(affected)}. Metrics: {metric_hints}. Logs: {log_hints}"
-        runbooks = self.chroma_store.query_runbooks(query_text=query_text, n_results=3)
+        runbooks = await asyncio.to_thread(self.chroma_store.query_runbooks, query_text=query_text, n_results=3)
 
         state["matched_runbooks"] = runbooks
         state["agent_logs"].append({

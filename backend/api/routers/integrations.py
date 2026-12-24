@@ -15,6 +15,11 @@ from backend.core.audit import AuditLogger
 from backend.core.security import get_current_user
 
 router = APIRouter(prefix="/integrations", tags=["Integrations Configuration & Health"])
+_STATUS_CACHE = {"ts": 0.0, "data": None}
+
+
+def _normalize_local_probe(url: str) -> str:
+    return url.replace("://localhost:", "://127.0.0.1:") if url else url
 
 
 def _ensure_integration_configs(db: Session):
@@ -38,6 +43,11 @@ def _ensure_integration_configs(db: Session):
 async def get_integrations_status(db: Session = Depends(get_db)):
     """Execute concurrent live health probes against all configured observability, runtime, and LLM endpoints."""
     import asyncio
+    import time
+    now_ts = time.time()
+    if _STATUS_CACHE["data"] is not None and (now_ts - _STATUS_CACHE["ts"]) < 10.0:
+        return _STATUS_CACHE["data"]
+
     _ensure_integration_configs(db)
     configs = {c.name: c for c in db.query(IntegrationConfig).all()}
 
@@ -50,15 +60,15 @@ async def get_integrations_status(db: Session = Depends(get_db)):
 
     llm_client.ollama_url = ollama_url.rstrip("/")
 
-    prom_health, loki_health, docker_ping, otel_health, bb_health, ollama_health = await asyncio.gather(
-        PrometheusClient(base_url=prom_url).check_health(),
-        LokiClient(base_url=loki_url).check_health(),
+    prom_health, loki_health, docker_ping, otel_health, bb_health, ollama_health, k8s_health = await asyncio.gather(
+        PrometheusClient(base_url=_normalize_local_probe(prom_url), timeout=1.5).check_health(),
+        LokiClient(base_url=_normalize_local_probe(loki_url), timeout=1.5).check_health(),
         DockerClient().ping(),
-        OpenTelemetryClient(endpoint=otel_url).check_health(),
-        BlackboxProber(exporter_url=bb_url).check_exporter_health(),
-        llm_client.check_ollama_health()
+        OpenTelemetryClient(endpoint=_normalize_local_probe(otel_url)).check_health(),
+        BlackboxProber(exporter_url=_normalize_local_probe(bb_url)).check_exporter_health(),
+        llm_client.check_ollama_health(),
+        asyncio.to_thread(KubernetesClient(api_server=None if k8s_url == "Not configured" else k8s_url).check_health)
     )
-    k8s_health = KubernetesClient(api_server=None if k8s_url == "Not configured" else k8s_url).check_health()
 
     items = [
         {
@@ -136,6 +146,8 @@ async def get_integrations_status(db: Session = Depends(get_db)):
             cfg.last_health_check = now
     db.commit()
 
+    _STATUS_CACHE["ts"] = now_ts
+    _STATUS_CACHE["data"] = items
     return items
 
 
@@ -155,6 +167,8 @@ async def update_integration_endpoint(
     old_url = cfg.endpoint_url
     cfg.endpoint_url = endpoint_url.strip()
     db.commit()
+    _STATUS_CACHE["ts"] = 0.0
+    _STATUS_CACHE["data"] = None
 
     # Sync runtime settings
     if integration_id == "prometheus":

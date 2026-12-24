@@ -1,0 +1,73 @@
+import os
+import sys
+import uuid
+sys.path.insert(0, os.path.abspath(os.path.join(os.path.dirname(__file__), "..")))
+
+from fastapi.testclient import TestClient
+from backend.main import app
+from backend.database.session import SessionLocal
+from backend.database.models import InfrastructureNode, NodeMetricsSnapshot
+from node_agent.rio_agent import RioNodeAgent
+
+
+def test_multi_node_and_applications():
+    test_hostname = f"remote-win-node-{uuid.uuid4().hex[:6]}"
+    with TestClient(app) as client:
+        # 1. Authenticate as admin
+        login = client.post("/api/auth/login", json={"username": "admin", "password": "nexus_admin_2026"})
+        assert login.status_code == 200
+        jwt_token = login.json()["access_token"]
+
+        # 2. Register remote node
+        reg = client.post(
+            "/api/nodes/register",
+            headers={"Authorization": f"Bearer {jwt_token}"},
+            json={"hostname": test_hostname, "os_platform": "Windows 11", "ip_address": "10.0.0.42"}
+        )
+        assert reg.status_code == 200
+        node_token = reg.json()["node_token"]
+        assert node_token.startswith("rio_node_")
+
+        # 3. Verify unauthenticated telemetry push is rejected (401)
+        unauth = client.post("/api/nodes/telemetry", json={"cpu_pct": 10, "memory_pct": 20, "disk_pct": 30})
+        assert unauth.status_code == 401
+
+        # 4. Collect real payload using RioNodeAgent and push via X-Node-Token
+        agent = RioNodeAgent(controller_url="http://testserver", node_token=node_token)
+        payload = agent.collect_payload()
+        assert len(payload["processes"]) > 0
+        push = client.post("/api/nodes/telemetry", headers={"X-Node-Token": node_token}, json=payload)
+        assert push.status_code == 200
+        assert push.json()["status"] == "INGESTED"
+
+        # 5. Heartbeat check
+        hb = client.post("/api/nodes/heartbeat", headers={"X-Node-Token": node_token})
+        assert hb.status_code == 200
+        assert hb.json()["status"] == "ACK"
+
+        # 6. Verify node listing & history
+        nodes = client.get("/api/nodes/").json()
+        assert any(n["name"] == test_hostname and n["status"] == "ONLINE" for n in nodes)
+        hist = client.get(f"/api/nodes/{test_hostname}/history").json()
+        assert len(hist) >= 1
+
+        # 7. Application & Process monitoring endpoints
+        procs = client.get("/api/applications/processes").json()
+        assert len(procs) > 0
+        first_proc = procs[0]["process_name"]
+        phist = client.get(f"/api/applications/processes/{first_proc}/history").json()
+        assert phist["process_name"] == first_proc
+        svcs = client.get("/api/applications/services").json()
+        assert isinstance(svcs, list)
+
+        # 8. Cleanup test remote node
+        with SessionLocal() as db:
+            db.query(NodeMetricsSnapshot).filter(NodeMetricsSnapshot.node_name == test_hostname).delete()
+            db.query(InfrastructureNode).filter(InfrastructureNode.name == test_hostname).delete()
+            db.commit()
+
+    print("[PASS] Phase 3 & 4 Multi-Node Agent + Application/Process Monitoring verified!")
+
+
+if __name__ == "__main__":
+    test_multi_node_and_applications()

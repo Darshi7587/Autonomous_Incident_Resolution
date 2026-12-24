@@ -26,9 +26,14 @@ class InfrastructureNode(Base):
     __tablename__ = "infrastructure_nodes"
     id = Column(String(36), primary_key=True, default=generate_uuid)
     name = Column(String(128), unique=True, nullable=False, index=True)
-    node_type = Column(String(64), nullable=False)  # host, container, service, database, integration
+    node_type = Column(String(64), nullable=False)  # host, container, service, database, remote_node
     status = Column(String(32), default="ONLINE")  # ONLINE, DEGRADED, OFFLINE, STANDBY
     ip_address = Column(String(64), nullable=True)
+    os_platform = Column(String(128), nullable=True)
+    agent_version = Column(String(32), nullable=True)
+    is_remote = Column(Boolean, default=False)
+    node_token_hash = Column(String(128), nullable=True)
+    last_heartbeat = Column(DateTime, nullable=True)
     metadata_json = Column(JSON, default=dict)
     last_seen = Column(DateTime, default=lambda: datetime.now(timezone.utc))
 
@@ -245,3 +250,91 @@ class DeploymentEvent(Base):
     change_type = Column(String(64), default="IMAGE_UPDATE")  # IMAGE_UPDATE, CONFIG_CHANGE, CONTAINER_RESTART
     details = Column(Text, nullable=True)
     timestamp = Column(DateTime, default=lambda: datetime.now(timezone.utc), index=True)
+
+
+class NodeMetricsSnapshot(Base):
+    __tablename__ = "node_metrics_snapshots"
+    id = Column(String(36), primary_key=True, default=generate_uuid)
+    node_name = Column(String(128), nullable=False, index=True)
+    cpu_pct = Column(Float, default=0.0)
+    memory_pct = Column(Float, default=0.0)
+    disk_pct = Column(Float, default=0.0)
+    net_kbps = Column(Float, default=0.0)
+    process_count = Column(Integer, default=0)
+    timestamp = Column(DateTime, default=lambda: datetime.now(timezone.utc), index=True)
+
+
+class ProcessSample(Base):
+    __tablename__ = "process_samples"
+    id = Column(String(36), primary_key=True, default=generate_uuid)
+    node_name = Column(String(128), nullable=False, index=True)
+    pid = Column(Integer, nullable=False)
+    process_name = Column(String(128), nullable=False, index=True)
+    cpu_pct = Column(Float, default=0.0)
+    memory_mb = Column(Float, default=0.0)
+    memory_pct = Column(Float, default=0.0)
+    status = Column(String(32), default="running")
+    uptime_seconds = Column(Float, default=0.0)
+    num_threads = Column(Integer, default=1)
+    timestamp = Column(DateTime, default=lambda: datetime.now(timezone.utc), index=True)
+
+
+class WatchedApplication(Base):
+    __tablename__ = "watched_applications"
+    id = Column(String(36), primary_key=True, default=generate_uuid)
+    process_name = Column(String(128), unique=True, nullable=False)
+    node_name = Column(String(128), nullable=True)
+    last_known_status = Column(String(32), default="UNKNOWN")  # RUNNING, STOPPED, CRASHED
+    last_seen = Column(DateTime, nullable=True)
+    created_at = Column(DateTime, default=lambda: datetime.now(timezone.utc))
+
+
+class DatabaseTarget(Base):
+    __tablename__ = "database_targets"
+    id = Column(String(36), primary_key=True, default=generate_uuid)
+    name = Column(String(128), unique=True, nullable=False)
+    db_type = Column(String(32), nullable=False)  # sqlite, postgresql, redis, mysql, mariadb, mongodb
+    host = Column(String(128), default="127.0.0.1")
+    port = Column(Integer, nullable=True)
+    db_name = Column(String(128), nullable=True)
+    username = Column(String(128), nullable=True)
+    password_env_var = Column(String(128), nullable=True)  # Name of env var holding DB password
+    file_path = Column(String(512), nullable=True)
+    status = Column(String(32), default="UNKNOWN")
+    latency_ms = Column(Float, nullable=True)
+    active_connections = Column(Integer, nullable=True)
+    max_connections = Column(Integer, nullable=True)
+    pool_utilization_pct = Column(Float, nullable=True)
+    storage_mb = Column(Float, nullable=True)
+    details_json = Column(JSON, default=dict)
+    last_checked = Column(DateTime, nullable=True)
+
+
+class NetworkProbe(Base):
+    __tablename__ = "network_probes"
+    id = Column(String(36), primary_key=True, default=generate_uuid)
+    target_host = Column(String(256), unique=True, nullable=False)
+    port = Column(Integer, default=80)
+    reachable = Column(Boolean, default=True)
+    avg_latency_ms = Column(Float, nullable=True)
+    packet_loss_pct = Column(Float, default=0.0)
+    dns_resolved = Column(Boolean, default=True)
+    tcp_connected = Column(Boolean, default=True)
+    last_error = Column(Text, nullable=True)
+    last_checked = Column(DateTime, default=lambda: datetime.now(timezone.utc))
+
+
+class ChaosExperiment(Base):
+    __tablename__ = "chaos_experiments"
+    id = Column(String(36), primary_key=True, default=generate_uuid)
+    scenario = Column(String(64), nullable=False)
+    target = Column(String(128), nullable=False)
+    incident_id = Column(String(36), nullable=True)
+    status = Column(String(32), default="RUNNING")
+    mttd_seconds = Column(Float, nullable=True)
+    mttr_seconds = Column(Float, nullable=True)
+    rca_summary = Column(Text, nullable=True)
+    recovery_verified = Column(Boolean, default=False)
+    started_at = Column(DateTime, default=lambda: datetime.now(timezone.utc))
+    completed_at = Column(DateTime, nullable=True)
+

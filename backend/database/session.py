@@ -1,5 +1,5 @@
 import os
-from sqlalchemy import create_engine
+from sqlalchemy import create_engine, inspect, text
 from sqlalchemy.orm import sessionmaker
 from backend.core.config import settings
 from backend.database.models import Base
@@ -22,7 +22,6 @@ def _resolve_sync_db_url(raw_url: str) -> str:
 
 
 db_url = _resolve_sync_db_url(settings.DATABASE_URL)
-
 connect_args = {"check_same_thread": False} if db_url.startswith("sqlite") else {}
 
 engine = create_engine(
@@ -34,9 +33,28 @@ engine = create_engine(
 SessionLocal = sessionmaker(autocommit=False, autoflush=False, bind=engine)
 
 
+def _migrate_existing_tables():
+    """Safely add newly introduced columns on existing databases without data loss."""
+    inspector = inspect(engine)
+    if "infrastructure_nodes" in inspector.get_table_names():
+        existing_cols = {col["name"] for col in inspector.get_columns("infrastructure_nodes")}
+        migrations = {
+            "os_platform": "VARCHAR(128)",
+            "agent_version": "VARCHAR(32)",
+            "is_remote": "BOOLEAN DEFAULT 0" if db_url.startswith("sqlite") else "BOOLEAN DEFAULT FALSE",
+            "node_token_hash": "VARCHAR(128)",
+            "last_heartbeat": "DATETIME" if db_url.startswith("sqlite") else "TIMESTAMP"
+        }
+        with engine.begin() as conn:
+            for col_name, col_def in migrations.items():
+                if col_name not in existing_cols:
+                    conn.execute(text(f"ALTER TABLE infrastructure_nodes ADD COLUMN {col_name} {col_def}"))
+
+
 def init_db():
-    """Create all tables in the configured database (SQLite or PostgreSQL)."""
+    """Create all tables and apply safe column migrations."""
     Base.metadata.create_all(bind=engine)
+    _migrate_existing_tables()
 
 
 def get_db():

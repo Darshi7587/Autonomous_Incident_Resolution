@@ -4,11 +4,12 @@ import socket
 import time
 from datetime import datetime, timezone
 from backend.core.config import settings
+from backend.core.telemetry import live_telemetry_store
 from backend.monitoring.collector import telemetry_collector
 from backend.correlation.correlator import IncidentCorrelator
 from backend.workflows.orchestrator import get_orchestrator
 from backend.database.session import SessionLocal
-from backend.database.models import InfrastructureNode, MonitoredEndpoint, IntegrationConfig
+from backend.database.models import InfrastructureNode, MonitoredEndpoint
 from backend.api.websocket_hub import ws_hub
 
 logger = logging.getLogger("nexus.monitoring.loop")
@@ -18,15 +19,15 @@ class ContinuousMonitorLoop:
     """
     Continuous background observability & statistical anomaly detection engine.
     Polls real host, Prometheus, Docker, OTel, and Blackbox endpoint telemetry,
-    evaluates dynamic IQR/MAD baselines and Isolation Forest vectors,
-    correlates alerts, and automatically triggers the 13-agent LangGraph pipeline.
+    flushes trace spans to SQL, evaluates dynamic IQR/MAD baselines and Isolation Forest vectors,
+    correlates & deduplicates alerts, and triggers the LangGraph cognitive pipeline.
     """
     def __init__(self):
         self._running = False
         self._task = None
-        self.correlator = IncidentCorrelator(correlation_window_seconds=180)
+        self.correlator = IncidentCorrelator(correlation_window_seconds=300)
         self._last_trigger_ts: dict = {}
-        self._cooldown_seconds = 90
+        self._cooldown_seconds = 120
         self._cycle_count = 0
 
     async def start(self):
@@ -54,6 +55,10 @@ class ContinuousMonitorLoop:
                 orchestrator = get_orchestrator()
                 snapshot = await telemetry_collector.collect_snapshot()
 
+                # Persist captured OTel HTTP spans into trace_spans table
+                with SessionLocal() as db:
+                    live_telemetry_store.flush_spans_to_db(db)
+
                 # Broadcast real telemetry tick to connected WebSocket clients
                 await ws_hub.broadcast("telemetry_tick", {
                     "time": snapshot["time"],
@@ -68,7 +73,7 @@ class ContinuousMonitorLoop:
                     "source": snapshot["source"]
                 })
 
-                # Evaluate Dynamic Statistical Baselines (no hardcoded static thresholds)
+                # Evaluate Contamination-Free Dynamic Statistical Baselines
                 tracked_metrics = {
                     "cpu_utilization_pct": snapshot["cpu"],
                     "memory_utilization_pct": snapshot["memory"],
@@ -112,43 +117,12 @@ class ContinuousMonitorLoop:
                         "severity": "HIGH" if ml_res.get("anomaly_score", 0) > 0.78 else "MEDIUM"
                     })
 
-                # Correlate & trigger 13-agent LangGraph investigation if anomaly detected outside cooldown
                 if detected_anomalies:
-                    now_ts = time.time()
-                    last_ts = self._last_trigger_ts.get(host_name, 0)
-                    if now_ts - last_ts >= self._cooldown_seconds:
-                        self._last_trigger_ts[host_name] = now_ts
-                        primary = detected_anomalies[0]
-                        alert_payload = {
-                            "service": host_name,
-                            "title": f"Anomaly Detected: {primary['metric']} ({primary['type']})",
-                            "severity": primary.get("severity", "HIGH"),
-                            "metric_name": primary["metric"],
-                            "current_value": primary["value"],
-                            "baseline_value": primary.get("baseline_value"),
-                            "anomaly_score": primary.get("anomaly_score"),
-                            "z_score": primary.get("z_score"),
-                            "source": snapshot["source"]
-                        }
-                        with SessionLocal() as db:
-                            corr = self.correlator.correlate_alert(alert_payload, db)
+                    await self._handle_anomalies(host_name, snapshot, detected_anomalies, orchestrator)
 
-                        if corr["action"] == "CREATED_NEW_INCIDENT":
-                            await ws_hub.broadcast("new_incident", {
-                                "incident_id": corr["incident_id"],
-                                "title": corr["incident_title"],
-                                "severity": corr["severity"]
-                            })
-                            asyncio.create_task(
-                                orchestrator.run_investigation_and_persist(
-                                    corr["incident_id"],
-                                    seed_anomalies=detected_anomalies
-                                )
-                            )
-
-                # Every 3rd cycle (~15s): probe monitored HTTP endpoints & refresh host node heartbeat
+                # Every 3rd cycle (~15s): probe monitored HTTP endpoints & sync host node heartbeat
                 if self._cycle_count % 3 == 0:
-                    await self._probe_endpoints_and_sync_nodes(host_name, snapshot)
+                    await self._probe_endpoints_and_sync_nodes(host_name, snapshot, orchestrator)
 
             except asyncio.CancelledError:
                 break
@@ -157,7 +131,43 @@ class ContinuousMonitorLoop:
 
             await asyncio.sleep(settings.MONITOR_INTERVAL_SECONDS)
 
-    async def _probe_endpoints_and_sync_nodes(self, host_name: str, snapshot: dict):
+    async def _handle_anomalies(self, target: str, snapshot: dict, detected_anomalies: list, orchestrator):
+        now_ts = time.time()
+        primary = detected_anomalies[0]
+        dedup_key = f"{target}:{primary['metric']}"
+        if now_ts - self._last_trigger_ts.get(dedup_key, 0) < self._cooldown_seconds:
+            return
+        self._last_trigger_ts[dedup_key] = now_ts
+
+        alert_payload = {
+            "service": target,
+            "title": f"Anomaly Detected: {primary['metric']} ({primary['type']})",
+            "severity": primary.get("severity", "HIGH"),
+            "metric_name": primary["metric"],
+            "current_value": primary["value"],
+            "baseline_value": primary.get("baseline_value"),
+            "anomaly_score": primary.get("anomaly_score"),
+            "z_score": primary.get("z_score"),
+            "source": snapshot.get("source", "MonitorLoop")
+        }
+        with SessionLocal() as db:
+            corr = self.correlator.correlate_alert(alert_payload, db)
+
+        if corr["action"] == "CREATED_NEW_INCIDENT":
+            await ws_hub.broadcast("new_incident", {
+                "incident_id": corr["incident_id"],
+                "title": corr["incident_title"],
+                "severity": corr["severity"]
+            })
+            asyncio.create_task(
+                orchestrator.run_investigation_and_persist(
+                    corr["incident_id"],
+                    seed_anomalies=detected_anomalies
+                )
+            )
+
+    async def _probe_endpoints_and_sync_nodes(self, host_name: str, snapshot: dict, orchestrator):
+        failed_probes = []
         with SessionLocal() as db:
             host_node = db.query(InfrastructureNode).filter(InfrastructureNode.name == host_name).first()
             if host_node:
@@ -180,7 +190,25 @@ class ContinuousMonitorLoop:
                 ep.is_healthy = probe.get("is_healthy", False)
                 ep.error_message = probe.get("error_message")
                 ep.last_checked = datetime.now(timezone.utc)
+
+                if not ep.is_healthy:
+                    failed_probes.append((ep.name, ep.url, ep.last_status_code, ep.error_message, ep.last_latency_ms))
             db.commit()
+
+        # Generate correlated incident if an external monitored endpoint failed health check
+        for ep_name, ep_url, status_code, err_msg, lat_ms in failed_probes:
+            await self._handle_anomalies(
+                target=ep_name,
+                snapshot={"source": "BlackboxProber"},
+                detected_anomalies=[{
+                    "type": "ENDPOINT_HEALTH_FAILURE",
+                    "metric": "http_endpoint_availability",
+                    "value": float(status_code or 0),
+                    "baseline_value": 200.0,
+                    "severity": "CRITICAL"
+                }],
+                orchestrator=orchestrator
+            )
 
 
 monitor_loop = ContinuousMonitorLoop()

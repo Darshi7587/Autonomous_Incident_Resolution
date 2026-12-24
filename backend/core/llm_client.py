@@ -8,17 +8,18 @@ logger = logging.getLogger("nexus.core.llm")
 
 class LLMClient:
     """
-    Asynchronous LLM client supporting local Ollama models and optional hosted providers.
-    Enforces strict evidence-grounding prompts so RCA output never invents supporting telemetry.
+    100% Free & Local LLM client powered by Ollama (Llama / Qwen / Gemma).
+    Zero paid API dependencies. Enforces strict evidence-grounding prompts and
+    falls back gracefully to deterministic evidence synthesis when offline.
     """
     def __init__(self):
-        self.provider = settings.LLM_PROVIDER.lower()
         self.ollama_url = settings.OLLAMA_BASE_URL.rstrip("/")
         self.ollama_model = settings.OLLAMA_MODEL
+        self.timeout_seconds = settings.OLLAMA_TIMEOUT_SECONDS
 
     async def check_ollama_health(self) -> Dict[str, Any]:
         """Verify if local Ollama daemon is running and list available models."""
-        async with httpx.AsyncClient(timeout=2.5) as client:
+        async with httpx.AsyncClient(timeout=2.0) as client:
             try:
                 resp = await client.get(f"{self.ollama_url}/api/tags")
                 if resp.status_code == 200:
@@ -31,7 +32,7 @@ class LLMClient:
                     }
                 return {"connected": False, "url": self.ollama_url, "status": "DOWN", "models": []}
             except Exception as e:
-                return {"connected": False, "url": self.ollama_url, "status": "STANDBY", "models": [], "note": str(e)}
+                return {"connected": False, "url": self.ollama_url, "status": "STANDBY", "models": [], "note": repr(e)}
 
     async def synthesize_rca(
         self,
@@ -42,9 +43,14 @@ class LLMClient:
         blast_radius: List[str]
     ) -> Optional[Dict[str, Any]]:
         """
-        Invoke Ollama (or OpenAI if configured) to synthesize a concise, strictly evidence-backed RCA hypothesis.
-        Returns None if no LLM server is reachable so the RCA agent uses deterministic evidence synthesis.
+        Invoke local Ollama to synthesize a concise, strictly evidence-backed RCA hypothesis.
+        Returns None if Ollama is unreachable or times out so deterministic synthesis takes over.
         """
+        health = await self.check_ollama_health()
+        available_models = health.get("models") or []
+        if not health.get("connected") or not available_models:
+            return None
+
         evidence_lines = "\n".join(
             f"- [{ev.get('type')}] {ev.get('evidence')}" for ev in supporting_evidence
         ) or "- No anomalous telemetry lines provided."
@@ -65,45 +71,25 @@ class LLMClient:
             "Provide a concise 2-3 sentence root cause hypothesis citing only the observed evidence."
         )
 
-        # 1. Try local Ollama first
-        if self.provider == "ollama" or not settings.OPENAI_API_KEY:
-            health = await self.check_ollama_health()
-            if health.get("connected") and health.get("models"):
-                model_to_use = self.ollama_model
-                if model_to_use not in health["models"] and health["models"]:
-                    model_to_use = health["models"][0]
-                try:
-                    async with httpx.AsyncClient(timeout=20.0) as client:
-                        resp = await client.post(
-                            f"{self.ollama_url}/api/generate",
-                            json={"model": model_to_use, "prompt": prompt, "stream": False}
-                        )
-                        if resp.status_code == 200:
-                            text = resp.json().get("response", "").strip()
-                            if text:
-                                return {"hypothesis": text, "model": f"ollama/{model_to_use}"}
-                except Exception as e:
-                    logger.warning(f"Ollama RCA generation failed: {e}")
+        # Select configured model if available, else fastest loaded local model
+        model_to_use = self.ollama_model
+        if model_to_use not in available_models:
+            preferred_order = ("llama3.2:1b", "qwen2.5:1.5b", "gemma2:2b", "llama3.2:latest")
+            chosen = next((m for m in preferred_order if m in available_models), available_models[0])
+            model_to_use = chosen
 
-        # 2. Optional OpenAI fallback if API key configured
-        if settings.OPENAI_API_KEY:
-            try:
-                async with httpx.AsyncClient(timeout=20.0) as client:
-                    resp = await client.post(
-                        "https://api.openai.com/v1/chat/completions",
-                        headers={"Authorization": f"Bearer {settings.OPENAI_API_KEY}"},
-                        json={
-                            "model": "gpt-4o-mini",
-                            "messages": [{"role": "user", "content": prompt}],
-                            "temperature": 0.1
-                        }
-                    )
-                    if resp.status_code == 200:
-                        text = resp.json()["choices"][0]["message"]["content"].strip()
-                        if text:
-                            return {"hypothesis": text, "model": "openai/gpt-4o-mini"}
-            except Exception as e:
-                logger.warning(f"OpenAI RCA generation failed: {e}")
+        try:
+            async with httpx.AsyncClient(timeout=self.timeout_seconds) as client:
+                resp = await client.post(
+                    f"{self.ollama_url}/api/generate",
+                    json={"model": model_to_use, "prompt": prompt, "stream": False}
+                )
+                if resp.status_code == 200:
+                    text = resp.json().get("response", "").strip()
+                    if text:
+                        return {"hypothesis": text, "model": f"ollama/{model_to_use}"}
+        except Exception as e:
+            logger.warning(f"Ollama RCA generation fallback triggered ({repr(e)}).")
 
         return None
 

@@ -16,7 +16,8 @@ logger = logging.getLogger("nexus.core.telemetry")
 class LiveTelemetryStore:
     """
     Thread-safe store capturing real HTTP request telemetry, error rates,
-    P95 latency quantiles, and recent OpenTelemetry distributed spans.
+    P95 latency quantiles, and recent OpenTelemetry distributed spans,
+    with batched database persistence to trace_spans.
     """
     def __init__(self, max_spans: int = 200):
         self._lock = threading.Lock()
@@ -24,6 +25,7 @@ class LiveTelemetryStore:
         self.error_timestamps = deque(maxlen=2000)
         self.latencies_ms = deque(maxlen=500)
         self.recent_spans: deque = deque(maxlen=max_spans)
+        self._pending_db_spans: deque = deque(maxlen=500)
         self.total_requests: int = 0
         self.total_errors: int = 0
 
@@ -37,6 +39,7 @@ class LiveTelemetryStore:
         duration_ms: float
     ):
         now = time.time()
+        now_dt = datetime.now(timezone.utc)
         span_record = {
             "trace_id": trace_id,
             "span_id": span_id,
@@ -44,7 +47,8 @@ class LiveTelemetryStore:
             "operation": operation,
             "status_code": status_code,
             "duration_ms": duration_ms,
-            "timestamp": datetime.now(timezone.utc).isoformat()
+            "timestamp": now_dt.isoformat(),
+            "_dt": now_dt
         }
         with self._lock:
             self.total_requests += 1
@@ -53,7 +57,30 @@ class LiveTelemetryStore:
             if status_code >= 500:
                 self.total_errors += 1
                 self.error_timestamps.append(now)
-            self.recent_spans.appendleft(span_record)
+            self.recent_spans.appendleft({k: v for k, v in span_record.items() if k != "_dt"})
+            self._pending_db_spans.append(span_record)
+
+    def flush_spans_to_db(self, session) -> int:
+        """Persist queued request spans into the trace_spans SQL table."""
+        from backend.database.models import TraceSpan
+        batch = []
+        with self._lock:
+            while self._pending_db_spans:
+                batch.append(self._pending_db_spans.popleft())
+        if not batch:
+            return 0
+        for sp in batch:
+            session.add(TraceSpan(
+                trace_id=sp["trace_id"],
+                span_id=sp["span_id"],
+                service_name=sp["service"],
+                operation=sp["operation"],
+                status_code=sp["status_code"],
+                duration_ms=sp["duration_ms"],
+                timestamp=sp["_dt"]
+            ))
+        session.commit()
+        return len(batch)
 
     def get_snapshot(self, window_seconds: int = 60) -> Dict[str, Any]:
         now = time.time()
@@ -102,7 +129,6 @@ class OpenTelemetryMiddleware(BaseHTTPMiddleware):
         request.state.trace_id = trace_id
         request.state.span_id = span_id
 
-        status_code = 500
         try:
             response: Response = await call_next(request)
             status_code = response.status_code

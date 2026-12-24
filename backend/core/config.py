@@ -30,12 +30,18 @@ class Settings(BaseSettings):
     BLACKBOX_EXPORTER_URL: str = "http://localhost:9115"
     KUBERNETES_API_URL: Optional[str] = None
 
-    # LLM Settings (Ollama local first, optional hosted providers)
+    # LLM Settings (Ollama local first - 100% free FOSS)
     LLM_PROVIDER: str = "ollama"
     OLLAMA_BASE_URL: str = "http://localhost:11434"
     OLLAMA_MODEL: str = "llama3.2"
+    OLLAMA_TIMEOUT_SECONDS: float = 45.0
     OPENAI_API_KEY: Optional[str] = None
     ANTHROPIC_API_KEY: Optional[str] = None
+
+    # Security & Node Agent Policies
+    STRICT_AUTH: bool = False  # Set True in production to reject unauthenticated requests without JWT
+    NODE_HEARTBEAT_TIMEOUT_SECONDS: int = 30
+    RATE_LIMIT_REQUESTS_PER_MINUTE: int = 300
 
     # Statistical & ML Anomaly Detection
     MONITOR_INTERVAL_SECONDS: int = 5
@@ -47,7 +53,6 @@ class Settings(BaseSettings):
     AUTO_APPROVE_LOW_RISK: bool = True
     REQUIRE_HUMAN_APPROVAL_HIGH_RISK: bool = True
     REMEDIATION_TIMEOUT_SECONDS: int = 60
-    RATE_LIMIT_REQUESTS_PER_MINUTE: int = 300
     DEFAULT_ADMIN_USER: str = "admin"
     DEFAULT_ADMIN_PASSWORD: str = "nexus_admin_2026"
     DEFAULT_OPERATOR_USER: str = "operator"

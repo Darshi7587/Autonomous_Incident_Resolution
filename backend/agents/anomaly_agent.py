@@ -3,15 +3,22 @@ from datetime import datetime, timezone
 from backend.agents.state import AgentWorkflowState
 from backend.detection.dynamic_baseline import DynamicBaselineEstimator
 from backend.detection.isolation_forest import MultivariateAnomalyDetector
+from backend.detection.changepoint import ChangePointAndTrendAnalyzer
 
 logger = logging.getLogger("nexus.agent.anomaly")
 
 
 class AnomalyDetectionAgent:
-    """Agent 3: Statistical & ML Anomaly Detection Agent"""
-    def __init__(self, baseline_estimator: DynamicBaselineEstimator, iforest_detector: MultivariateAnomalyDetector):
+    """Agent 3: Statistical, Change-Point & ML Anomaly Detection Agent"""
+    def __init__(
+        self,
+        baseline_estimator: DynamicBaselineEstimator,
+        iforest_detector: MultivariateAnomalyDetector,
+        changepoint_analyzer: ChangePointAndTrendAnalyzer = None
+    ):
         self.baseline_estimator = baseline_estimator
         self.iforest_detector = iforest_detector
+        self.changepoint_analyzer = changepoint_analyzer or ChangePointAndTrendAnalyzer()
         self.agent_id = "agent-3"
         self.name = "Anomaly Detection Agent"
 
@@ -36,6 +43,7 @@ class AnomalyDetectionAgent:
             if val is None:
                 continue
             eval_result = self.baseline_estimator.update_and_evaluate(metric_key, float(val))
+            cp_result = self.changepoint_analyzer.evaluate(metric_key, float(val))
             if eval_result.get("is_anomalous"):
                 anomalies.append({
                     "type": "STATISTICAL_BASELINE_DEVIATION",
@@ -45,7 +53,19 @@ class AnomalyDetectionAgent:
                     "z_score": eval_result.get("z_score"),
                     "upper_bound": eval_result.get("upper_bound"),
                     "lower_bound": eval_result.get("lower_bound"),
+                    "trend_slope": cp_result.get("trend_slope"),
+                    "forecast_next": cp_result.get("forecast_next"),
                     "severity": eval_result.get("severity")
+                })
+            elif cp_result.get("change_point_detected") or cp_result.get("drift_detected"):
+                anomalies.append({
+                    "type": "CUSUM_CHANGE_POINT" if cp_result.get("change_point_detected") else "DISTRIBUTION_DRIFT",
+                    "metric": metric_key,
+                    "value": round(float(val), 2),
+                    "trend_slope": cp_result.get("trend_slope"),
+                    "forecast_next": cp_result.get("forecast_next"),
+                    "drift_score": cp_result.get("drift_score"),
+                    "severity": "MEDIUM"
                 })
 
         # 2. Evaluate real 7-D Multivariate Vector via Isolation Forest
@@ -65,7 +85,9 @@ class AnomalyDetectionAgent:
                     "type": "MULTIVARIATE_ISOLATION_FOREST_OUTLIER",
                     "metric": "multivariate_telemetry_vector",
                     "anomaly_score": ml_score.get("anomaly_score"),
+                    "model_version": ml_score.get("model_version"),
                     "features": ml_score.get("features"),
+                    "top_contributing_features": ml_score.get("top_contributing_features", []),
                     "severity": "CRITICAL" if ml_score.get("anomaly_score", 0) > 0.85 else "HIGH"
                 })
 
@@ -79,7 +101,11 @@ class AnomalyDetectionAgent:
             "agent": self.name,
             "timestamp": datetime.now(timezone.utc).isoformat(),
             "action": "ANOMALIES_EVALUATED",
-            "tool_calls": ["baseline.update_and_evaluate", "isolation_forest.score_vector"],
-            "summary": f"Evaluated 7 real metric streams and Isolation Forest vector; {len(merged)} anomalies recorded."
+            "tool_calls": [
+                "baseline.update_and_evaluate",
+                "changepoint.evaluate",
+                "isolation_forest.score_vector"
+            ],
+            "summary": f"Evaluated 7 metric streams (IQR/MAD + CUSUM/drift + Isolation Forest); {len(merged)} anomalies recorded."
         })
         return state

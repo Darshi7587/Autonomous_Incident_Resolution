@@ -1,15 +1,18 @@
+import os
 import asyncio
 import logging
 import socket
 import time
-from datetime import datetime, timezone
+from datetime import datetime, timezone, timedelta
 from backend.core.config import settings
 from backend.core.telemetry import live_telemetry_store
 from backend.monitoring.collector import telemetry_collector
+from backend.monitoring.process_monitor import process_monitor
+from backend.integrations.databases.monitor import db_monitor
 from backend.correlation.correlator import IncidentCorrelator
-from backend.workflows.orchestrator import get_orchestrator
+from backend.detection.changepoint import ChangePointAndTrendAnalyzer
 from backend.database.session import SessionLocal
-from backend.database.models import InfrastructureNode, MonitoredEndpoint
+from backend.database.models import InfrastructureNode, MonitoredEndpoint, NodeMetricsSnapshot, DatabaseTarget
 from backend.api.websocket_hub import ws_hub
 
 logger = logging.getLogger("nexus.monitoring.loop")
@@ -26,6 +29,7 @@ class ContinuousMonitorLoop:
         self._running = False
         self._task = None
         self.correlator = IncidentCorrelator(correlation_window_seconds=300)
+        self.changepoint_analyzer = ChangePointAndTrendAnalyzer()
         self._last_trigger_ts: dict = {}
         self._cooldown_seconds = 120
         self._cycle_count = 0
@@ -48,6 +52,7 @@ class ContinuousMonitorLoop:
         logger.info("Continuous real-time monitoring loop stopped.")
 
     async def _run_loop(self):
+        from backend.workflows.orchestrator import get_orchestrator
         host_name = socket.gethostname()
         while self._running:
             try:
@@ -58,6 +63,23 @@ class ContinuousMonitorLoop:
                 # Persist captured OTel HTTP spans into trace_spans table
                 with SessionLocal() as db:
                     live_telemetry_store.flush_spans_to_db(db)
+
+                # Collect live host OS processes & check watched critical apps for crashes
+                process_monitor.collect_local_processes(limit=50)
+                crashed_apps = process_monitor.check_watched_applications(host_name)
+                for app_c in crashed_apps:
+                    await self._handle_anomalies(
+                        target=app_c["process_name"],
+                        snapshot={"source": "ProcessMonitor"},
+                        detected_anomalies=[{
+                            "type": "APPLICATION_PROCESS_CRASHED",
+                            "metric": "process_liveness",
+                            "value": 0.0,
+                            "baseline_value": 1.0,
+                            "severity": "CRITICAL"
+                        }],
+                        orchestrator=orchestrator
+                    )
 
                 # Broadcast real telemetry tick to connected WebSocket clients
                 await ws_hub.broadcast("telemetry_tick", {
@@ -87,6 +109,7 @@ class ContinuousMonitorLoop:
                     if val is None:
                         continue
                     res = orchestrator.baseline_estimator.update_and_evaluate(metric_name, float(val))
+                    cp = self.changepoint_analyzer.evaluate(metric_name, float(val))
                     if res.get("is_anomalous"):
                         detected_anomalies.append({
                             "type": "STATISTICAL_BASELINE_DEVIATION",
@@ -94,7 +117,18 @@ class ContinuousMonitorLoop:
                             "value": float(val),
                             "baseline_value": res.get("median"),
                             "z_score": res.get("z_score"),
+                            "trend_slope": cp.get("trend_slope"),
+                            "forecast_next": cp.get("forecast_next"),
                             "severity": res.get("severity", "WARNING")
+                        })
+                    elif cp.get("change_point_detected"):
+                        detected_anomalies.append({
+                            "type": "CUSUM_CHANGE_POINT",
+                            "metric": metric_name,
+                            "value": float(val),
+                            "baseline_value": cp.get("forecast_next"),
+                            "trend_slope": cp.get("trend_slope"),
+                            "severity": "MEDIUM"
                         })
 
                 # Evaluate 7-D Multivariate Isolation Forest Vector
@@ -114,15 +148,21 @@ class ContinuousMonitorLoop:
                         "metric": "multivariate_telemetry_vector",
                         "value": ml_res.get("anomaly_score"),
                         "anomaly_score": ml_res.get("anomaly_score"),
+                        "top_contributing_features": ml_res.get("top_contributing_features", []),
                         "severity": "HIGH" if ml_res.get("anomaly_score", 0) > 0.78 else "MEDIUM"
                     })
 
                 if detected_anomalies:
                     await self._handle_anomalies(host_name, snapshot, detected_anomalies, orchestrator)
 
-                # Every 3rd cycle (~15s): probe monitored HTTP endpoints & sync host node heartbeat
+                # Every 3rd cycle (~15s): probe monitored HTTP endpoints, sync host & detect offline remote nodes
                 if self._cycle_count % 3 == 0:
                     await self._probe_endpoints_and_sync_nodes(host_name, snapshot, orchestrator)
+
+                # Every 6th cycle (~30s): persist top process samples & refresh OS services list
+                if self._cycle_count % 6 == 0:
+                    process_monitor.collect_local_services(limit=40)
+                    process_monitor.persist_top_process_samples(host_name, top_n=8)
 
             except asyncio.CancelledError:
                 break
@@ -168,17 +208,40 @@ class ContinuousMonitorLoop:
 
     async def _probe_endpoints_and_sync_nodes(self, host_name: str, snapshot: dict, orchestrator):
         failed_probes = []
+        offline_nodes = []
+        now = datetime.now(timezone.utc)
+        hb_cutoff = now - timedelta(seconds=settings.NODE_HEARTBEAT_TIMEOUT_SECONDS)
+
         with SessionLocal() as db:
             host_node = db.query(InfrastructureNode).filter(InfrastructureNode.name == host_name).first()
             if host_node:
                 host_node.status = "ONLINE"
-                host_node.last_seen = datetime.now(timezone.utc)
+                host_node.last_seen = now
+                host_node.last_heartbeat = now
                 host_node.metadata_json = {
                     **(host_node.metadata_json or {}),
                     "cpu_percent": snapshot["cpu"],
                     "memory_percent": snapshot["memory"],
                     "disk_percent": snapshot["disk"]
                 }
+            db.add(NodeMetricsSnapshot(
+                node_name=host_name,
+                cpu_pct=snapshot["cpu"],
+                memory_pct=snapshot["memory"],
+                disk_pct=snapshot["disk"],
+                net_kbps=snapshot["net_rate_kbps"],
+                process_count=snapshot.get("host_details", {}).get("process_count", 0),
+                timestamp=now
+            ))
+
+            # Detect connection loss on registered remote RIO Node Agents
+            remote_nodes = db.query(InfrastructureNode).filter(InfrastructureNode.is_remote == True).all()
+            for rn in remote_nodes:
+                if rn.last_heartbeat:
+                    hb = rn.last_heartbeat if rn.last_heartbeat.tzinfo else rn.last_heartbeat.replace(tzinfo=timezone.utc)
+                    if hb < hb_cutoff and rn.status != "OFFLINE":
+                        rn.status = "OFFLINE"
+                        offline_nodes.append(rn.name)
 
             endpoints = db.query(MonitoredEndpoint).all()
             for ep in endpoints:
@@ -189,11 +252,50 @@ class ContinuousMonitorLoop:
                 ep.dns_resolved = probe.get("dns_resolved", True)
                 ep.is_healthy = probe.get("is_healthy", False)
                 ep.error_message = probe.get("error_message")
-                ep.last_checked = datetime.now(timezone.utc)
+                ep.last_checked = now
 
                 if not ep.is_healthy:
                     failed_probes.append((ep.name, ep.url, ep.last_status_code, ep.error_message, ep.last_latency_ms))
+
+            # Probe registered DatabaseTargets (read-only)
+            failed_dbs = []
+            for dbt in db.query(DatabaseTarget).all():
+                pwd = os.environ.get(dbt.password_env_var) if dbt.password_env_var else None
+                d_res = db_monitor.probe_target(
+                    db_type=dbt.db_type,
+                    host=dbt.host,
+                    port=dbt.port,
+                    db_name=dbt.db_name,
+                    username=dbt.username,
+                    password=pwd,
+                    file_path=dbt.file_path
+                )
+                dbt.status = d_res.get("status", "UNKNOWN")
+                dbt.latency_ms = d_res.get("latency_ms")
+                dbt.active_connections = d_res.get("active_connections")
+                dbt.max_connections = d_res.get("max_connections")
+                dbt.pool_utilization_pct = d_res.get("pool_utilization_pct")
+                dbt.storage_mb = d_res.get("storage_mb")
+                dbt.details_json = d_res.get("details") or ({"error": d_res.get("error")} if d_res.get("error") else {})
+                dbt.last_checked = now
+                if not d_res.get("available"):
+                    failed_dbs.append((dbt.name, dbt.db_type, d_res.get("error", "Unavailable")))
             db.commit()
+
+        for node_name in offline_nodes:
+            await ws_hub.broadcast("node_status", {"node": node_name, "status": "OFFLINE"})
+            await self._handle_anomalies(
+                target=node_name,
+                snapshot={"source": "HeartbeatMonitor"},
+                detected_anomalies=[{
+                    "type": "NODE_HEARTBEAT_LOST",
+                    "metric": "node_heartbeat_liveness",
+                    "value": 0.0,
+                    "baseline_value": 1.0,
+                    "severity": "CRITICAL"
+                }],
+                orchestrator=orchestrator
+            )
 
         # Generate correlated incident if an external monitored endpoint failed health check
         for ep_name, ep_url, status_code, err_msg, lat_ms in failed_probes:
@@ -205,6 +307,20 @@ class ContinuousMonitorLoop:
                     "metric": "http_endpoint_availability",
                     "value": float(status_code or 0),
                     "baseline_value": 200.0,
+                    "severity": "CRITICAL"
+                }],
+                orchestrator=orchestrator
+            )
+
+        for db_name, db_type, db_err in failed_dbs:
+            await self._handle_anomalies(
+                target=db_name,
+                snapshot={"source": f"DatabaseMonitor:{db_type}"},
+                detected_anomalies=[{
+                    "type": "DATABASE_UNAVAILABLE",
+                    "metric": "database_availability",
+                    "value": 0.0,
+                    "baseline_value": 1.0,
                     "severity": "CRITICAL"
                 }],
                 orchestrator=orchestrator

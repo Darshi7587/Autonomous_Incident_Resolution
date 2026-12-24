@@ -29,6 +29,9 @@ class Settings(BaseSettings):
     OTEL_COLLECTOR_URL: str = "http://localhost:4318"
     BLACKBOX_EXPORTER_URL: str = "http://localhost:9115"
     KUBERNETES_API_URL: Optional[str] = None
+    NEO4J_URI: Optional[str] = None
+    SSH_KEY_PATH: Optional[str] = None
+    ANSIBLE_PLAYBOOK_DIR: Optional[str] = None
 
     # LLM Settings (Ollama local first - 100% free FOSS)
     LLM_PROVIDER: str = "ollama"

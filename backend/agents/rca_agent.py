@@ -19,18 +19,32 @@ class RootCauseAnalysisAgent:
         traces = state.get("trace_evidence", [])
         deployments = state.get("recent_deployments", [])
         blast_radius = state.get("blast_radius", [])
+        dep_graph = state.get("dependency_graph", {})
+        ranked_candidates = dep_graph.get("ranked_candidates", [])
         runbooks = state.get("matched_runbooks", [])
         affected = state.get("affected_resources", [])
 
         supporting_evidence = []
 
+        if ranked_candidates:
+            top = ranked_candidates[0]
+            supporting_evidence.append({
+                "type": "DEPENDENCY_GRAPH_RCA",
+                "evidence": (
+                    f"Top-ranked topological root cause '{top.get('component')}' "
+                    f"(score={top.get('score')}): {'; '.join(top.get('reasons', []))}."
+                )
+            })
+
         for anom in anomalies:
             metric = anom.get("metric", "multivariate_vector")
             val = anom.get("value", anom.get("anomaly_score"))
             z_info = f" (Z-score={anom.get('z_score')})" if anom.get("z_score") is not None else ""
+            contrib = anom.get("top_contributing_features")
+            contrib_info = f" [top features: {', '.join(c['feature'] for c in contrib)}]" if contrib else ""
             supporting_evidence.append({
                 "type": "TELEMETRY_ANOMALY",
-                "evidence": f"Metric '{metric}' flagged via {anom.get('type')}: observed={val}{z_info}."
+                "evidence": f"Metric '{metric}' flagged via {anom.get('type')}: observed={val}{z_info}{contrib_info}."
             })
 
         for log in logs[:3]:
@@ -73,13 +87,21 @@ class RootCauseAnalysisAgent:
             blast_radius=blast_radius
         )
 
-        primary_resource = affected[0] if affected else "monitored host"
+        primary_resource = ranked_candidates[0]["component"] if ranked_candidates else (affected[0] if affected else "monitored host")
         if llm_res and llm_res.get("hypothesis"):
             hypothesis = llm_res["hypothesis"]
             model_used = llm_res["model"]
         else:
             model_used = "deterministic-evidence-synthesizer"
-            if runbooks and supporting_evidence:
+            if ranked_candidates and len(ranked_candidates) > 1 and supporting_evidence:
+                top_cand = ranked_candidates[0]
+                hypothesis = (
+                    f"Dependency-aware RCA identifies '{top_cand.get('component')}' as the foundational root cause "
+                    f"(score={top_cand.get('score')}; {'; '.join(top_cand.get('reasons', []))}) "
+                    f"propagating impact across {len(blast_radius)} node(s). "
+                    + (f"Matched runbook '{runbooks[0].get('title')}'. " if runbooks else "")
+                )
+            elif runbooks and supporting_evidence:
                 top_rb = runbooks[0]
                 hypothesis = (
                     f"Evidence indicates '{top_rb.get('title')}' impacting '{primary_resource}'. "

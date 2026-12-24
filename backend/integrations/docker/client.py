@@ -22,6 +22,9 @@ class DockerClient:
         self._cli_path = shutil.which("docker")
         self._last_ping_ok: Optional[bool] = None
         self._last_ping_ts: float = 0.0
+        self._ping_lock: Optional[asyncio.Lock] = None
+        self._containers_cache: Optional[List[Dict[str, Any]]] = None
+        self._containers_cache_ts: float = 0.0
         self._init_client()
 
     def _init_client(self):
@@ -35,48 +38,65 @@ class DockerClient:
             logger.debug(f"Docker Python SDK unavailable ({e}); CLI fallback available: {bool(self._cli_path)}")
             self._client = None
 
-    async def _run_cli(self, *args: str, timeout: int = 10) -> Dict[str, Any]:
-        """Run a parameterized docker CLI command without shell expansion."""
+    async def _run_cli(self, *args: str, timeout: int = 3) -> Dict[str, Any]:
+        """Run a parameterized docker CLI command without shell expansion and kill on timeout."""
         if not self._cli_path:
             return {"ok": False, "stdout": "", "stderr": "docker CLI not found"}
-        try:
-            proc = await asyncio.create_subprocess_exec(
-                self._cli_path, *args,
-                stdout=asyncio.subprocess.PIPE,
-                stderr=asyncio.subprocess.PIPE
+        import subprocess
+        def _sync_exec():
+            return subprocess.run(
+                [self._cli_path, *args],
+                capture_output=True,
+                text=True,
+                timeout=timeout,
+                shell=False
             )
-            stdout_b, stderr_b = await asyncio.wait_for(proc.communicate(), timeout=timeout)
+        try:
+            proc = await asyncio.to_thread(_sync_exec)
             return {
                 "ok": proc.returncode == 0,
                 "code": proc.returncode,
-                "stdout": stdout_b.decode("utf-8", errors="replace").strip(),
-                "stderr": stderr_b.decode("utf-8", errors="replace").strip()
+                "stdout": (proc.stdout or "").strip(),
+                "stderr": (proc.stderr or "").strip()
             }
+        except subprocess.TimeoutExpired:
+            logger.debug(f"Docker CLI timed out after {timeout}s for args={args}")
+            return {"ok": False, "code": -1, "stdout": "", "stderr": f"docker CLI timed out after {timeout}s"}
         except Exception as e:
             return {"ok": False, "code": -1, "stdout": "", "stderr": str(e)}
 
     async def ping(self) -> bool:
-        """Check if Docker Daemon is running and responsive (10s negative cache avoids CLI stalls)."""
+        """Check if Docker Daemon is running and responsive (single-flight + 20s cache)."""
         now = self._time.time()
-        if self._last_ping_ok is not None and (now - self._last_ping_ts) < 10.0:
+        if self._last_ping_ok is not None and (now - self._last_ping_ts) < 20.0:
             return self._last_ping_ok
-        ok = False
-        if self._client is not None:
-            loop = asyncio.get_running_loop()
-            try:
-                ok = bool(await loop.run_in_executor(None, self._client.ping))
-            except Exception:
-                ok = False
-        if not ok:
-            res = await self._run_cli("info", "--format", "{{.ServerVersion}}", timeout=2)
-            ok = bool(res["ok"] and res["stdout"])
-        self._last_ping_ok = ok
-        self._last_ping_ts = now
-        return ok
+        if self._ping_lock is None:
+            self._ping_lock = asyncio.Lock()
+        async with self._ping_lock:
+            now = self._time.time()
+            if self._last_ping_ok is not None and (now - self._last_ping_ts) < 20.0:
+                return self._last_ping_ok
+            ok = False
+            if self._client is not None:
+                try:
+                    ok = bool(await asyncio.to_thread(self._client.ping))
+                except Exception:
+                    ok = False
+            if not ok:
+                res = await self._run_cli("info", "--format", "{{.ServerVersion}}", timeout=2)
+                ok = bool(res["ok"] and res["stdout"])
+            self._last_ping_ok = ok
+            self._last_ping_ts = self._time.time()
+            return ok
 
     async def list_containers(self, all_containers: bool = True) -> List[Dict[str, Any]]:
-        """Discover connected containers and their live status."""
+        """Discover connected containers and their live status (8s cache avoids CLI stampede)."""
+        now = self._time.time()
+        if self._containers_cache is not None and (now - self._containers_cache_ts) < 8.0:
+            return self._containers_cache
         if not await self.ping():
+            self._containers_cache = []
+            self._containers_cache_ts = now
             return []
         if self._client is not None:
             loop = asyncio.get_running_loop()
@@ -97,6 +117,8 @@ class DockerClient:
                         "ports": c.attrs.get("NetworkSettings", {}).get("Ports", {}),
                         "health": c.attrs.get("State", {}).get("Health", {}).get("Status", "none")
                     })
+                self._containers_cache = discovered
+                self._containers_cache_ts = self._time.time()
                 return discovered
             except Exception as e:
                 logger.debug(f"Docker SDK list_containers failed: {e}")
@@ -105,8 +127,10 @@ class DockerClient:
         args = ["ps", "--format", "{{json .}}"]
         if all_containers:
             args.insert(1, "-a")
-        res = await self._run_cli(*args, timeout=6)
+        res = await self._run_cli(*args, timeout=3)
         if not res["ok"] or not res["stdout"]:
+            self._containers_cache = []
+            self._containers_cache_ts = self._time.time()
             return []
 
         discovered = []
@@ -126,6 +150,8 @@ class DockerClient:
                 })
             except Exception:
                 continue
+        self._containers_cache = discovered
+        self._containers_cache_ts = self._time.time()
         return discovered
 
     async def get_container_stats(self, container_name_or_id: str) -> Dict[str, Any]:

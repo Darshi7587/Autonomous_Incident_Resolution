@@ -36,12 +36,12 @@ export default function CommandCenter() {
 
   const fetchAll = async () => {
     try {
-      const [overviewRes, histRes] = await Promise.all([
+      const results = await Promise.allSettled([
         nexusApi.getOverview(),
         nexusApi.getMetricsHistory(60)
       ]);
-      setData(overviewRes.data);
-      setTelemetryHistory(histRes.data || []);
+      if (results[0].status === 'fulfilled') setData(results[0].value.data);
+      if (results[1].status === 'fulfilled') setTelemetryHistory(results[1].value.data || []);
     } catch (e) {
       console.error('Error fetching Command Center telemetry:', e);
     } finally {
@@ -50,9 +50,19 @@ export default function CommandCenter() {
   };
 
   useEffect(() => {
-    fetchAll();
-    const interval = setInterval(fetchAll, 8000);
-    return () => clearInterval(interval);
+    let active = true;
+    let timerId = null;
+    const poll = async () => {
+      await fetchAll();
+      if (active) {
+        timerId = setTimeout(poll, 8000);
+      }
+    };
+    poll();
+    return () => {
+      active = false;
+      if (timerId) clearTimeout(timerId);
+    };
   }, []);
 
   // Append real-time WebSocket telemetry ticks directly into chart series

@@ -35,7 +35,7 @@ export default function LiveInfrastructure() {
 
   const fetchInfrastructure = async () => {
     try {
-      const [nodesRes, regNodesRes, hostRes, containersRes, epRes, podsRes] = await Promise.all([
+      const results = await Promise.allSettled([
         nexusApi.getNodes(),
         nexusApi.getRegisteredNodes(),
         nexusApi.getHostLive(),
@@ -43,12 +43,12 @@ export default function LiveInfrastructure() {
         nexusApi.getEndpoints(),
         nexusApi.getKubernetesPods()
       ]);
-      setNodes(nodesRes.data || []);
-      setRegisteredNodes(regNodesRes.data?.nodes || []);
-      setHostLive(hostRes.data || null);
-      setContainers(containersRes.data || []);
-      setEndpoints(epRes.data || []);
-      setK8sPods(podsRes.data || []);
+      if (results[0].status === 'fulfilled') setNodes(results[0].value.data || []);
+      if (results[1].status === 'fulfilled') setRegisteredNodes(results[1].value.data?.nodes || []);
+      if (results[2].status === 'fulfilled') setHostLive(results[2].value.data || null);
+      if (results[3].status === 'fulfilled') setContainers(results[3].value.data || []);
+      if (results[4].status === 'fulfilled') setEndpoints(results[4].value.data || []);
+      if (results[5].status === 'fulfilled') setK8sPods(results[5].value.data || []);
     } catch (e) {
       console.error('Error fetching infrastructure:', e);
     } finally {
@@ -95,9 +95,19 @@ export default function LiveInfrastructure() {
   };
 
   useEffect(() => {
-    fetchInfrastructure();
-    const interval = setInterval(fetchInfrastructure, 6000);
-    return () => clearInterval(interval);
+    let active = true;
+    let timerId = null;
+    const poll = async () => {
+      await fetchInfrastructure();
+      if (active) {
+        timerId = setTimeout(poll, 8000);
+      }
+    };
+    poll();
+    return () => {
+      active = false;
+      if (timerId) clearTimeout(timerId);
+    };
   }, []);
 
   const handleRestart = async (containerName) => {

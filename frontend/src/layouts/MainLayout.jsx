@@ -13,6 +13,10 @@ import {
   FileText,
   Layers,
   Radio,
+  AppWindow,
+  Database,
+  Wifi,
+  Flame,
   CheckCircle2,
   AlertTriangle,
   LogIn,
@@ -24,6 +28,9 @@ import { useApp } from '../context/AppContext';
 const NAV_ITEMS = [
   { path: '/', label: 'Command Center', icon: LayoutDashboard },
   { path: '/infrastructure', label: 'Live Infrastructure', icon: Server },
+  { path: '/applications', label: 'Application Explorer', icon: AppWindow },
+  { path: '/databases', label: 'Database Explorer', icon: Database },
+  { path: '/network', label: 'Network Explorer', icon: Wifi },
   { path: '/incidents', label: 'Incident Management', icon: AlertOctagon },
   { path: '/intelligence', label: 'Incident Intelligence', icon: Cpu },
   { path: '/agents', label: 'AI Agent Control', icon: Bot },
@@ -31,6 +38,7 @@ const NAV_ITEMS = [
   { path: '/remediation', label: 'Remediation & Approval', icon: ShieldCheck },
   { path: '/knowledge', label: 'Knowledge & RAG', icon: BookOpen },
   { path: '/analytics', label: 'AIOps Analytics', icon: BarChart3 },
+  { path: '/chaos', label: 'Chaos & Research Lab', icon: Flame },
   { path: '/audit', label: 'Audit Trail', icon: FileText },
   { path: '/integrations', label: 'Integrations', icon: Layers },
 ];

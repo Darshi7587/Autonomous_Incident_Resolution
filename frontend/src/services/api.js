@@ -69,6 +69,39 @@ export const nexusApi = {
   createRunbook: (payload) => api.post('/knowledge/runbooks', payload),
   searchKnowledge: (query, category) => api.post('/knowledge/search', { query, category }),
 
+  // Multi-Node RIO Agents
+  getRegisteredNodes: () => api.get('/nodes/'),
+  registerNode: (payload) => api.post('/nodes/register', payload),
+  getNodeHistory: (nodeName, limit = 60) => api.get(`/nodes/${encodeURIComponent(nodeName)}/history`, { params: { limit } }),
+  deleteNode: (nodeId) => api.delete(`/nodes/${nodeId}`),
+
+  // Application & OS Process Monitoring
+  getProcesses: (limit = 40, sortBy = 'cpu_percent') => api.get('/applications/processes', { params: { limit, sort_by: sortBy } }),
+  getProcessHistory: (processName) => api.get(`/applications/processes/${encodeURIComponent(processName)}/history`),
+  getServices: (limit = 50) => api.get('/applications/services', { params: { limit } }),
+  getWatchedApps: () => api.get('/applications/watched'),
+  addWatchedApp: (payload) => api.post('/applications/watched', payload),
+  deleteWatchedApp: (id) => api.delete(`/applications/watched/${id}`),
+
+  // Read-Only Database Monitoring
+  getDatabases: () => api.get('/databases/'),
+  addDatabase: (payload) => api.post('/databases/', payload),
+  probeDatabase: (dbId) => api.post(`/databases/${dbId}/probe`),
+  deleteDatabase: (dbId) => api.delete(`/databases/${dbId}`),
+
+  // Network Intelligence & Diagnostics
+  getNetworkInterfaces: () => api.get('/network/interfaces'),
+  getNetworkProbes: (limit = 30) => api.get('/network/probes', { params: { limit } }),
+  runNetworkProbe: (payload) => api.post('/network/probe', payload),
+  runTraceroute: (host, maxHops = 12) => api.post('/network/traceroute', { host, max_hops: maxHops }),
+
+  // Isolated Chaos Lab & Research Benchmark
+  getChaosLabScenarios: () => api.get('/chaos/scenarios'),
+  getChaosExperiments: (limit = 30) => api.get('/chaos/experiments', { params: { limit } }),
+  runChaosExperiment: (scenario, target = 'isolated-chaos-lab') => api.post('/chaos/experiments/run', { scenario, target }),
+  getResearchBenchmark: () => api.get('/chaos/benchmark'),
+  runResearchBenchmark: () => api.post('/chaos/benchmark/run'),
+
   // Analytics
   getAnalytics: () => api.get('/analytics/'),
 

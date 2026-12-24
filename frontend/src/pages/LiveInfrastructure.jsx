@@ -20,6 +20,12 @@ export default function LiveInfrastructure() {
   const [containers, setContainers] = useState([]);
   const [endpoints, setEndpoints] = useState([]);
   const [k8sPods, setK8sPods] = useState([]);
+  const [registeredNodes, setRegisteredNodes] = useState([]);
+  const [selectedNodeHistory, setSelectedNodeHistory] = useState({ name: null, points: [] });
+  const [newNodeName, setNewNodeName] = useState('');
+  const [newNodeIp, setNewNodeIp] = useState('');
+  const [newNodeOs, setNewNodeOs] = useState('Linux');
+  const [issuedToken, setIssuedToken] = useState(null);
   const [loading, setLoading] = useState(true);
   const [restarting, setRestarting] = useState(null);
   const [epName, setEpName] = useState('');
@@ -29,14 +35,16 @@ export default function LiveInfrastructure() {
 
   const fetchInfrastructure = async () => {
     try {
-      const [nodesRes, hostRes, containersRes, epRes, podsRes] = await Promise.all([
+      const [nodesRes, regNodesRes, hostRes, containersRes, epRes, podsRes] = await Promise.all([
         nexusApi.getNodes(),
+        nexusApi.getRegisteredNodes(),
         nexusApi.getHostLive(),
         nexusApi.getContainers(),
         nexusApi.getEndpoints(),
         nexusApi.getKubernetesPods()
       ]);
       setNodes(nodesRes.data || []);
+      setRegisteredNodes(regNodesRes.data?.nodes || []);
       setHostLive(hostRes.data || null);
       setContainers(containersRes.data || []);
       setEndpoints(epRes.data || []);
@@ -45,6 +53,44 @@ export default function LiveInfrastructure() {
       console.error('Error fetching infrastructure:', e);
     } finally {
       setLoading(false);
+    }
+  };
+
+  const handleRegisterRemoteNode = async (e) => {
+    e.preventDefault();
+    if (!newNodeName.trim()) return;
+    try {
+      const res = await nexusApi.registerNode({
+        name: newNodeName.trim(),
+        ip_address: newNodeIp.trim() || '127.0.0.1',
+        os_platform: newNodeOs
+      });
+      setIssuedToken({ node: res.data?.name, token: res.data?.node_token });
+      setNewNodeName('');
+      setNewNodeIp('');
+      addNotification({
+        type: 'success',
+        title: 'Remote RIO Node Registered',
+        message: `Node '${res.data?.name}' registered. Copy its one-time token for rio_agent.py.`,
+        timestamp: new Date().toLocaleTimeString()
+      });
+      await fetchInfrastructure();
+    } catch (err) {
+      addNotification({
+        type: 'danger',
+        title: 'Node Registration Failed',
+        message: err.response?.data?.detail || err.message,
+        timestamp: new Date().toLocaleTimeString()
+      });
+    }
+  };
+
+  const handleInspectNode = async (nodeName) => {
+    try {
+      const res = await nexusApi.getNodeHistory(nodeName, 20);
+      setSelectedNodeHistory({ name: nodeName, points: res.data?.history || [] });
+    } catch (err) {
+      console.error(err);
     }
   };
 
@@ -355,6 +401,93 @@ export default function LiveInfrastructure() {
             </table>
           </div>
         </div>
+      </div>
+
+      {/* Multi-Node Distributed RIO Agents */}
+      <div className="nexus-card p-6 space-y-4">
+        <div className="flex flex-col md:flex-row md:items-center justify-between gap-2">
+          <div>
+            <h2 className="text-sm font-semibold text-slate-200 uppercase tracking-wider">
+              Distributed RIO Node Agents ({registeredNodes.length})
+            </h2>
+            <p className="text-xs text-slate-400">Register remote Linux/Windows nodes running node_agent/rio_agent.py and track live heartbeats.</p>
+          </div>
+          <form onSubmit={handleRegisterRemoteNode} className="flex flex-wrap gap-2 text-xs">
+            <input
+              type="text"
+              placeholder="Node hostname"
+              value={newNodeName}
+              onChange={(e) => setNewNodeName(e.target.value)}
+              className="px-3 py-1.5 rounded bg-slate-900 border border-slate-700 text-slate-100"
+            />
+            <input
+              type="text"
+              placeholder="IP address"
+              value={newNodeIp}
+              onChange={(e) => setNewNodeIp(e.target.value)}
+              className="px-3 py-1.5 rounded bg-slate-900 border border-slate-700 text-slate-100 w-32"
+            />
+            <select
+              value={newNodeOs}
+              onChange={(e) => setNewNodeOs(e.target.value)}
+              className="px-2 py-1.5 rounded bg-slate-900 border border-slate-700 text-slate-100"
+            >
+              <option value="Linux">Linux</option>
+              <option value="Windows">Windows</option>
+            </select>
+            <button type="submit" className="px-3 py-1.5 rounded bg-blue-600 hover:bg-blue-500 text-white font-medium">
+              + Register Node
+            </button>
+          </form>
+        </div>
+
+        {issuedToken && (
+          <div className="p-3 rounded-lg bg-emerald-950/30 border border-emerald-700/40 text-xs font-mono text-emerald-300 flex items-center justify-between gap-3">
+            <span>One-time token for {issuedToken.node}: <strong>{issuedToken.token}</strong></span>
+            <button onClick={() => setIssuedToken(null)} className="text-slate-400 hover:text-white">Dismiss</button>
+          </div>
+        )}
+
+        <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-3">
+          {registeredNodes.map((rn) => (
+            <div
+              key={rn.id}
+              onClick={() => handleInspectNode(rn.name)}
+              className="p-3.5 rounded-lg bg-slate-900/60 border border-slate-800 hover:border-blue-500/40 cursor-pointer transition-colors"
+            >
+              <div className="flex items-center justify-between mb-1">
+                <span className="text-xs font-bold text-slate-100">{rn.name}</span>
+                <span className={`text-[10px] font-mono px-2 py-0.5 rounded-full border ${
+                  rn.status === 'ONLINE'
+                    ? 'bg-emerald-500/10 text-emerald-400 border-emerald-500/20'
+                    : 'bg-rose-500/10 text-rose-400 border-rose-500/20'
+                }`}>
+                  {rn.status}
+                </span>
+              </div>
+              <div className="text-[11px] font-mono text-slate-400">
+                {rn.os_platform || rn.node_type} • {rn.ip_address} • agent {rn.agent_version || 'local'}
+              </div>
+              <div className="text-[10px] font-mono text-slate-500 mt-1">
+                CPU {rn.metadata?.cpu_percent ?? '--'}% • Mem {rn.metadata?.memory_percent ?? '--'}% • HB: {rn.last_heartbeat ? new Date(rn.last_heartbeat).toLocaleTimeString() : 'N/A'}
+              </div>
+            </div>
+          ))}
+        </div>
+
+        {selectedNodeHistory.name && (
+          <div className="p-3 rounded-lg bg-slate-950/70 border border-slate-800 text-xs font-mono text-slate-300">
+            <div className="font-bold text-cyan-300 mb-1">Recent Telemetry Snapshots: {selectedNodeHistory.name} ({selectedNodeHistory.points.length})</div>
+            <div className="flex flex-wrap gap-2">
+              {selectedNodeHistory.points.slice(0, 6).map((pt, i) => (
+                <span key={i} className="px-2 py-1 rounded bg-slate-900 border border-slate-800 text-[10px]">
+                  {new Date(pt.timestamp).toLocaleTimeString()} • CPU {pt.cpu_pct}% • MEM {pt.memory_pct}%
+                </span>
+              ))}
+              {selectedNodeHistory.points.length === 0 && <span className="text-slate-500">No historical snapshots stored yet.</span>}
+            </div>
+          </div>
+        )}
       </div>
 
       {/* Registered Nodes Inventory */}

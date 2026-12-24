@@ -14,6 +14,10 @@ import KnowledgeIntelligence from './pages/KnowledgeIntelligence';
 import AnalyticsDashboard from './pages/AnalyticsDashboard';
 import AuditTrail from './pages/AuditTrail';
 import IntegrationsConfig from './pages/IntegrationsConfig';
+import ApplicationExplorer from './pages/ApplicationExplorer';
+import DatabaseExplorer from './pages/DatabaseExplorer';
+import NetworkExplorer from './pages/NetworkExplorer';
+import ChaosLab from './pages/ChaosLab';
 
 export default function App() {
   return (
@@ -23,6 +27,9 @@ export default function App() {
           <Route element={<MainLayout />}>
             <Route path="/" element={<CommandCenter />} />
             <Route path="/infrastructure" element={<LiveInfrastructure />} />
+            <Route path="/applications" element={<ApplicationExplorer />} />
+            <Route path="/databases" element={<DatabaseExplorer />} />
+            <Route path="/network" element={<NetworkExplorer />} />
             <Route path="/incidents" element={<IncidentManagement />} />
             <Route path="/intelligence" element={<IncidentIntelligence />} />
             <Route path="/agents" element={<AgentControlCenter />} />
@@ -30,6 +37,7 @@ export default function App() {
             <Route path="/remediation" element={<AutonomousRemediation />} />
             <Route path="/knowledge" element={<KnowledgeIntelligence />} />
             <Route path="/analytics" element={<AnalyticsDashboard />} />
+            <Route path="/chaos" element={<ChaosLab />} />
             <Route path="/audit" element={<AuditTrail />} />
             <Route path="/integrations" element={<IntegrationsConfig />} />
             <Route path="*" element={<Navigate to="/" replace />} />

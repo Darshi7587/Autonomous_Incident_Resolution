@@ -30,12 +30,17 @@ const SEVERITY_COLORS = {
 
 export default function AnalyticsDashboard() {
   const [data, setData] = useState(null);
+  const [benchmark, setBenchmark] = useState(null);
   const [loading, setLoading] = useState(true);
 
   const fetchAnalytics = async () => {
     try {
-      const res = await nexusApi.getAnalytics();
+      const [res, bRes] = await Promise.all([
+        nexusApi.getAnalytics(),
+        nexusApi.getResearchBenchmark()
+      ]);
       setData(res.data);
+      setBenchmark(bRes.data);
     } catch (e) {
       console.error(e);
     } finally {
@@ -232,6 +237,51 @@ export default function AnalyticsDashboard() {
           </div>
         </div>
       </div>
+
+      {/* Research Evaluation Matrix (Clearly Distinguished Benchmark Dataset) */}
+      {benchmark && (
+        <div className="nexus-card p-6 space-y-4">
+          <div className="flex flex-col md:flex-row md:items-center justify-between gap-2">
+            <div>
+              <h3 className="text-sm font-semibold text-slate-200">
+                Research Evaluation Matrix (Labeled Telemetry Benchmark)
+              </h3>
+              <p className="text-xs text-slate-400">
+                Empirical comparison across {benchmark.total_samples} labeled test samples ({benchmark.positive_anomaly_samples} anomalies).
+              </p>
+            </div>
+            <span className="text-[10px] px-2.5 py-0.5 rounded-full font-mono bg-amber-500/10 text-amber-300 border border-amber-500/30">
+              {benchmark.source_type}
+            </span>
+          </div>
+          <div className="overflow-x-auto">
+            <table className="w-full text-left text-xs font-mono">
+              <thead className="bg-slate-900/80 text-slate-400">
+                <tr>
+                  <th className="py-2 px-3">Configuration</th>
+                  <th className="py-2 px-3">Precision</th>
+                  <th className="py-2 px-3">Recall</th>
+                  <th className="py-2 px-3">F1-Score</th>
+                  <th className="py-2 px-3">FPR</th>
+                  <th className="py-2 px-3">RCA Top-1 Accuracy</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-slate-800/60">
+                {(benchmark.configurations || []).map((cfg) => (
+                  <tr key={cfg.configuration}>
+                    <td className="py-2 px-3 text-slate-200">{cfg.configuration}</td>
+                    <td className="py-2 px-3 text-cyan-300">{cfg.precision}</td>
+                    <td className="py-2 px-3 text-emerald-300">{cfg.recall}</td>
+                    <td className="py-2 px-3 text-blue-300">{cfg.f1_score}</td>
+                    <td className="py-2 px-3 text-slate-400">{cfg.false_positive_rate}</td>
+                    <td className="py-2 px-3 text-amber-300">{cfg.rca_top1_accuracy_pct}%</td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        </div>
+      )}
     </div>
   );
 }

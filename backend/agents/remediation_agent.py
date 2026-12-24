@@ -37,8 +37,11 @@ class RemediationPlanningAgent:
             verification = "Resource utilization stabilizes within dynamic baseline envelope."
 
         # Map container action safely if target is a host/backend rather than a Docker container
-        if action == "restart_container" and target_type != "container":
-            action = "stop_stress_task" if "cpu" in state.get("incident_title", "").lower() else "reload_service"
+        title_l = state.get("incident_title", "").lower()
+        if "offline" in title_l or "heartbeat" in title_l or "disconnect" in title_l:
+            action = "reconnect_agent"
+        elif action == "restart_container" and target_type != "container":
+            action = "stop_stress_task" if "cpu" in title_l else "reload_service"
 
         plan = {
             "action": action,

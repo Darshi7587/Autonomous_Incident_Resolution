@@ -181,14 +181,19 @@ async def approve_plan(
             "verification": verification
         }
     else:
+        rb_res = await orchestrator.agent_execution.compensating_rollback(plan.action_name, plan.target_resource)
         exec_record.status = "ROLLED_BACK"
+        exec_record.stdout = (exec_record.stdout or "") + f" | Rollback: {rb_res.get('details')}"
         plan.status = "ROLLED_BACK"
         if incident:
             incident.status = "ROLLED_BACK"
             db.add(IncidentEvent(
                 incident_id=incident.id,
                 event_type="ROLLBACK_TRIGGERED",
-                message="Post-remediation verification failed; automated rollback triggered and incident escalated.",
+                message=(
+                    f"Post-remediation verification failed; compensating rollback '{rb_res.get('rollback_action')}' "
+                    f"executed: {rb_res.get('details')}"
+                ),
                 agent_name="Validation and Recovery Agent"
             ))
         db.add(exec_record)
@@ -198,7 +203,8 @@ async def approve_plan(
             "status": "ROLLED_BACK",
             "plan_id": plan.id,
             "incident_id": plan.incident_id,
-            "verification": verification
+            "verification": verification,
+            "rollback": rb_res
         }
 
 
@@ -256,20 +262,34 @@ async def rollback_plan(
     db: Session = Depends(get_db),
     current_user: dict = Depends(get_current_user)
 ):
-    """Trigger manual rollback for an executed remediation plan."""
+    """Trigger manual rollback using real compensating action for an executed remediation plan."""
     plan = db.query(RemediationPlan).filter(RemediationPlan.id == plan_id).first()
     if not plan:
         raise HTTPException(status_code=404, detail="Remediation plan not found")
 
+    orchestrator = get_orchestrator()
+    rb_res = await orchestrator.agent_execution.compensating_rollback(plan.action_name, plan.target_resource)
+
     actor = current_user.get("username", "operator_admin")
     plan.status = "ROLLED_BACK"
+    db.add(ExecutionRecord(
+        plan_id=plan.id,
+        incident_id=plan.incident_id,
+        action=rb_res.get("rollback_action", f"rollback_{plan.action_name}"),
+        target=plan.target_resource,
+        exit_code=0 if rb_res.get("success") else 1,
+        stdout=rb_res.get("details", ""),
+        stderr="",
+        duration_ms=rb_res.get("duration_ms", 0.0),
+        status="ROLLED_BACK"
+    ))
     incident = db.query(Incident).filter(Incident.id == plan.incident_id).first()
     if incident:
         incident.status = "ROLLED_BACK"
         db.add(IncidentEvent(
             incident_id=incident.id,
             event_type="MANUAL_ROLLBACK",
-            message=f"Rollback executed by {actor}: {reason}",
+            message=f"Rollback executed by {actor}: {reason} ({rb_res.get('details')})",
             agent_name=actor
         ))
 
@@ -279,8 +299,8 @@ async def rollback_plan(
         action="MANUAL_ROLLBACK",
         target_type="REMEDIATION_PLAN",
         target_id=plan.id,
-        details={"reason": reason, "procedure": plan.rollback_procedure}
+        details={"reason": reason, "procedure": plan.rollback_procedure, "rollback_result": rb_res}
     )
     db.commit()
     await ws_hub.broadcast("incident_updated", {"incident_id": plan.incident_id, "status": "ROLLED_BACK"})
-    return {"status": "ROLLED_BACK", "plan_id": plan.id}
+    return {"status": "ROLLED_BACK", "plan_id": plan.id, "rollback": rb_res}

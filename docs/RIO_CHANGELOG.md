@@ -1,5 +1,9 @@
 # RIO Changelog
 
+## Phase 2 (Distributed RIO Node Agent & Protocol)
+- Upgraded `node_agent/rio_agent.py` to v2.1.0 with deterministic `machine_id`, disk I/O KB/s, physical/logical core split, network interfaces, Docker & app summaries, agent self-health, bounded offline JSONL buffer (`.rio_offline_buffer.jsonl`), duplicate `event_id` prevention, remote config updates, and `--diagnose`.
+- Added Windows/Linux install & uninstall scripts (`install_agent.ps1`, `uninstall_agent.ps1`, `install_agent.sh`, `uninstall_agent.sh`) and `docs/RIO_AGENT_GUIDE.md`.
+
 ## Phase 1 (Universal Application & Process Intelligence)
 - Enriched `ApplicationProcessMonitor` (`backend/monitoring/process_monitor.py`) with cached static per-PID metadata (`ppid`, `start_time`, `exe_path`, `username`), pagination/filtering (`offset`, `status`, `min_memory_mb`), grouped app baselines (`/api/applications/grouped`), parent-child hierarchy (`/api/applications/tree`), and single-PID inspection (`/api/applications/processes/detail/{pid}`).
 - Upgraded `frontend/src/pages/ApplicationExplorer.jsx` with paginated tables, Grouped Apps & Baselines view, Process Tree view, Process Detail inspection modal, and privacy-conscious browser runtime visibility banner.

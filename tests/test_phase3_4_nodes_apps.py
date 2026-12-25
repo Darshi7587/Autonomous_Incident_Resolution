@@ -38,16 +38,38 @@ def test_multi_node_and_applications():
 
         # 4. Collect real payload using RioNodeAgent and push via X-Node-Token
         agent = RioNodeAgent(controller_url="http://testserver", node_token=node_token)
+        diag = agent.diagnose()
+        assert diag["machine_id"] and diag["sampled_processes"] > 0
         payload = agent.collect_payload()
         assert len(payload["processes"]) > 0
+        assert "event_id" in payload and "machine_id" in payload and "agent_health" in payload
         push = client.post("/api/nodes/telemetry", headers={"X-Node-Token": node_token}, json=payload)
         assert push.status_code == 200
         assert push.json()["status"] == "INGESTED"
 
-        # 5. Heartbeat check
+        # 4b. Duplicate event_id prevention & remote config propagation
+        dup = client.post("/api/nodes/telemetry", headers={"X-Node-Token": node_token}, json=payload)
+        assert dup.status_code == 200 and dup.json()["status"] == "DUPLICATE_IGNORED"
+
+        node_id = reg.json()["node_id"]
+        cfg_res = client.put(
+            f"/api/nodes/{node_id}/config",
+            headers={"Authorization": f"Bearer {jwt_token}"},
+            json={"collection_interval_seconds": 15}
+        )
+        assert cfg_res.status_code == 200 and cfg_res.json()["config"]["collection_interval_seconds"] == 15
+
+        # 4c. Offline buffering & replay verification
+        agent._buffer_offline(agent.collect_payload())
+        assert agent._count_buffered() >= 1
+        agent._flush_offline_buffer(client)
+        assert agent._count_buffered() == 0
+
+        # 5. Heartbeat check returns updated remote config
         hb = client.post("/api/nodes/heartbeat", headers={"X-Node-Token": node_token})
         assert hb.status_code == 200
         assert hb.json()["status"] == "ACK"
+        assert hb.json()["config"]["collection_interval_seconds"] == 15
 
         # 6. Verify node listing & history
         nodes = client.get("/api/nodes/").json()

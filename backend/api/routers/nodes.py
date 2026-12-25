@@ -1,4 +1,5 @@
 import asyncio
+from collections import deque
 from datetime import datetime, timezone, timedelta
 from typing import Optional, List, Dict, Any
 from fastapi import APIRouter, Depends, Header, HTTPException, Body, status
@@ -17,27 +18,39 @@ from backend.api.websocket_hub import ws_hub
 
 router = APIRouter(prefix="/nodes", tags=["Multi-Node Distributed Infrastructure"])
 node_correlator = IncidentCorrelator(correlation_window_seconds=300)
+_SEEN_EVENT_IDS: deque = deque(maxlen=1500)
 
 
 class NodeRegisterRequest(BaseModel):
     hostname: str = Field(..., min_length=1, max_length=128)
+    machine_id: Optional[str] = Field(default=None, max_length=128)
     os_platform: str = Field(default="Linux", max_length=128)
     ip_address: Optional[str] = Field(default=None, max_length=64)
     node_type: str = Field(default="remote_node", max_length=64)
-    agent_version: str = Field(default="2.0.0", max_length=32)
+    agent_version: str = Field(default="2.1.0", max_length=32)
 
 
 class NodeTelemetryPayload(BaseModel):
+    event_id: Optional[str] = None
+    collected_at: Optional[str] = None
+    machine_id: Optional[str] = None
     cpu_pct: float
     memory_pct: float
     disk_pct: float
+    disk_read_kbps: float = 0.0
+    disk_write_kbps: float = 0.0
     net_kbps: float = 0.0
     process_count: int = 0
     cpu_cores: Optional[int] = None
+    physical_cores: Optional[int] = None
     memory_total_gb: Optional[float] = None
     disk_total_gb: Optional[float] = None
+    network_interfaces: List[Dict[str, Any]] = []
+    docker_containers: List[Dict[str, Any]] = []
+    installed_apps: List[str] = []
     processes: List[Dict[str, Any]] = []
     services: List[Dict[str, Any]] = []
+    agent_health: Optional[Dict[str, Any]] = None
 
 
 def _authenticate_node(x_node_token: Optional[str], db: Session) -> InfrastructureNode:
@@ -74,6 +87,8 @@ def register_node(
         node.last_heartbeat = None
         node.last_seen = None
         node.status = "AGENT NOT CONNECTED"
+        if payload.machine_id:
+            node.metadata_json = {**(node.metadata_json or {}), "machine_id": payload.machine_id}
     else:
         node = InfrastructureNode(
             name=payload.hostname,
@@ -86,7 +101,10 @@ def register_node(
             node_token_hash=token_hash,
             last_heartbeat=None,
             last_seen=None,
-            metadata_json={"registered_by": current_user.get("username", "admin")}
+            metadata_json={
+                "registered_by": current_user.get("username", "admin"),
+                "machine_id": payload.machine_id
+            }
         )
         db.add(node)
 
@@ -126,7 +144,8 @@ async def node_heartbeat(
 
     if was_offline:
         await ws_hub.broadcast("node_status", {"node": node.name, "status": "ONLINE"})
-    return {"status": "ACK", "node": node.name, "timestamp": now.isoformat()}
+    remote_cfg = (node.metadata_json or {}).get("remote_config", {})
+    return {"status": "ACK", "node": node.name, "timestamp": now.isoformat(), "config": remote_cfg}
 
 
 @router.post("/telemetry")
@@ -136,24 +155,41 @@ async def ingest_node_telemetry(
     db: Session = Depends(get_db)
 ):
     """
-    Ingest live OS, process, and service telemetry from an authenticated remote RIO Node Agent.
-    Evaluates per-node dynamic statistical baselines and triggers LangGraph on anomalies.
+    Ingest live OS, disk I/O, process, service, Docker & health telemetry from a RIO Node Agent.
+    Prevents duplicate offline-replay events via event_id deduplication and returns remote config.
     """
     node = _authenticate_node(x_node_token, db)
+    if payload.event_id:
+        dedup_token = f"{node.id}:{payload.event_id}"
+        if dedup_token in _SEEN_EVENT_IDS:
+            return {"status": "DUPLICATE_IGNORED", "node": node.name, "event_id": payload.event_id}
+        _SEEN_EVENT_IDS.append(dedup_token)
+
     now = datetime.now(timezone.utc)
     node.last_heartbeat = now
     node.last_seen = now
     node.status = "ONLINE"
+    if payload.agent_health and payload.agent_health.get("version"):
+        node.agent_version = str(payload.agent_health["version"])
     node.metadata_json = {
         **(node.metadata_json or {}),
+        "machine_id": payload.machine_id or (node.metadata_json or {}).get("machine_id"),
         "cpu_percent": payload.cpu_pct,
         "memory_percent": payload.memory_pct,
         "disk_percent": payload.disk_pct,
+        "disk_read_kbps": payload.disk_read_kbps,
+        "disk_write_kbps": payload.disk_write_kbps,
         "net_kbps": payload.net_kbps,
         "process_count": payload.process_count,
         "cpu_cores": payload.cpu_cores,
+        "physical_cores": payload.physical_cores,
         "memory_total_gb": payload.memory_total_gb,
-        "disk_total_gb": payload.disk_total_gb
+        "disk_total_gb": payload.disk_total_gb,
+        "network_interfaces": payload.network_interfaces[:12],
+        "docker_containers": payload.docker_containers[:25],
+        "installed_apps_count": len(payload.installed_apps),
+        "installed_apps_sample": payload.installed_apps[:30],
+        "agent_health": payload.agent_health or {}
     }
 
     db.add(NodeMetricsSnapshot(
@@ -217,7 +253,31 @@ async def ingest_node_telemetry(
         "disk": payload.disk_pct,
         "timestamp": now.isoformat()
     })
-    return {"status": "INGESTED", "node": node.name, "anomalies_detected": len(anomalies)}
+    remote_cfg = (node.metadata_json or {}).get("remote_config", {})
+    return {
+        "status": "INGESTED",
+        "node": node.name,
+        "anomalies_detected": len(anomalies),
+        "config": remote_cfg
+    }
+
+
+@router.put("/{node_id}/config")
+def update_node_remote_config(
+    node_id: str,
+    collection_interval_seconds: int = Body(..., embed=True, ge=3, le=300),
+    db: Session = Depends(get_db),
+    current_user: dict = Depends(get_current_user)
+):
+    """Update remote agent collection interval propagated on next heartbeat/telemetry ACK."""
+    node = db.query(InfrastructureNode).filter(InfrastructureNode.id == node_id).first()
+    if not node:
+        raise HTTPException(status_code=404, detail="Node not found")
+    meta = dict(node.metadata_json or {})
+    meta["remote_config"] = {"collection_interval_seconds": collection_interval_seconds}
+    node.metadata_json = meta
+    db.commit()
+    return {"status": "UPDATED", "node": node.name, "config": meta["remote_config"]}
 
 
 @router.get("/")

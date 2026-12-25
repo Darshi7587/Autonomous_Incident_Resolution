@@ -9,6 +9,7 @@ import { useApp } from '../context/AppContext';
 
 export default function IntegrationsConfig() {
   const [integrations, setIntegrations] = useState([]);
+  const [plugins, setPlugins] = useState([]);
   const [editedUrls, setEditedUrls] = useState({});
   const [loading, setLoading] = useState(true);
   const [testingId, setTestingId] = useState(null);
@@ -17,9 +18,13 @@ export default function IntegrationsConfig() {
 
   const fetchIntegrations = async () => {
     try {
-      const res = await nexusApi.getIntegrationsStatus();
-      const items = res.data || [];
+      const [res, pRes] = await Promise.allSettled([
+        nexusApi.getIntegrationsStatus(),
+        nexusApi.getCollectorPlugins()
+      ]);
+      const items = res.status === 'fulfilled' ? (res.value.data || []) : [];
       setIntegrations(items);
+      if (pRes.status === 'fulfilled') setPlugins(pRes.value.data?.plugins || []);
       const map = {};
       items.forEach((it) => { map[it.id] = it.endpoint; });
       setEditedUrls(map);
@@ -29,6 +34,30 @@ export default function IntegrationsConfig() {
       return [];
     } finally {
       setLoading(false);
+    }
+  };
+
+  const handleTogglePlugin = async (p) => {
+    try {
+      await nexusApi.toggleCollectorPlugin(p.id, !p.enabled);
+      await fetchIntegrations();
+    } catch (err) {
+      console.error(err);
+    }
+  };
+
+  const handleTestPlugin = async (p) => {
+    try {
+      const res = await nexusApi.testCollectorPlugin(p.id);
+      addNotification({
+        type: res.data?.connected ? 'success' : 'warning',
+        title: `Plugin: ${p.name}`,
+        message: `Status: ${res.data?.status}${res.data?.error ? ` — ${res.data.error}` : ''}`,
+        timestamp: new Date().toLocaleTimeString()
+      });
+      await fetchIntegrations();
+    } catch (err) {
+      console.error(err);
     }
   };
 
@@ -167,6 +196,50 @@ export default function IntegrationsConfig() {
           </div>
         ))}
       </div>
+
+      {/* Modular Universal Collector Plugins */}
+      {plugins.length > 0 && (
+        <div className="nexus-card p-6 space-y-4">
+          <div>
+            <h2 className="text-base font-bold text-slate-100">Universal Infrastructure Collector Plugins ({plugins.length})</h2>
+            <p className="text-xs text-slate-400">Enable, disable, and validate modular OS, Web Runtime, Database, Optional Cloud, and Security collectors.</p>
+          </div>
+          <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
+            {plugins.map((p) => (
+              <div key={p.id} className="p-4 rounded-xl bg-slate-900/60 border border-slate-800 flex flex-col justify-between gap-3">
+                <div>
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="text-xs font-bold text-slate-100">{p.name}</span>
+                    <span className={`text-[10px] font-mono px-2 py-0.5 rounded border ${
+                      p.connected ? 'bg-emerald-500/10 text-emerald-400 border-emerald-500/20' : 'bg-amber-500/10 text-amber-300 border-amber-500/20'
+                    }`}>
+                      {p.status}
+                    </span>
+                  </div>
+                  <p className="text-[11px] text-slate-400 mt-1.5">{p.description}</p>
+                  {p.last_error && <div className="text-[10px] font-mono text-amber-300 mt-1">{p.last_error}</div>}
+                </div>
+                <div className="flex items-center justify-between pt-2 border-t border-slate-800 text-xs">
+                  <button
+                    onClick={() => handleTogglePlugin(p)}
+                    className={`px-2.5 py-1 rounded border font-mono text-[11px] ${
+                      p.enabled ? 'bg-slate-800 text-slate-200 border-slate-700' : 'bg-rose-950/30 text-rose-300 border-rose-800/40'
+                    }`}
+                  >
+                    {p.enabled ? 'Enabled' : 'Disabled'}
+                  </button>
+                  <button
+                    onClick={() => handleTestPlugin(p)}
+                    className="px-2.5 py-1 rounded bg-blue-600/20 hover:bg-blue-600/30 border border-blue-500/30 text-blue-300 text-[11px]"
+                  >
+                    Validate
+                  </button>
+                </div>
+              </div>
+            ))}
+          </div>
+        </div>
+      )}
     </div>
   );
 }

@@ -50,8 +50,10 @@ export const nexusApi = {
   // AI Agent Control Center
   getAgents: () => api.get('/agents/'),
 
-  // Service Topology
+  // Service Topology & Digital Twin
   getTopology: () => api.get('/topology/'),
+  simulateDigitalTwinFailure: (nodeName) => api.get(`/topology/simulate-failure/${encodeURIComponent(nodeName)}`),
+  discoverDynamicTopology: () => api.post('/topology/discover-dynamic'),
   addDependency: (upstream_service, downstream_service, dependency_type = 'HTTP_API', is_critical = true) =>
     api.post('/topology/dependencies', { upstream_service, downstream_service, dependency_type, is_critical }),
 
@@ -120,15 +122,21 @@ export const nexusApi = {
   getResearchBenchmark: () => api.get('/chaos/benchmark'),
   runResearchBenchmark: () => api.post('/chaos/benchmark/run'),
 
-  // Analytics
+  // Analytics, RIO-MAP Predictive Engine & Business Intelligence
   getAnalytics: () => api.get('/analytics/'),
+  getRioMapPredictions: () => api.get('/analytics/rio-map'),
+  getBusinessIntelligence: () => api.get('/analytics/business-intelligence'),
 
   // Audit Trail
   getAuditTrail: (params) => api.get('/audit/', { params }),
 
-  // Integrations Status & Configuration
+  // Integrations Status, Modular Plugins & Security Events
   getIntegrationsStatus: () => api.get('/integrations/status'),
   updateIntegration: (id, endpoint_url) => api.put(`/integrations/${id}`, { endpoint_url }),
+  getCollectorPlugins: () => api.get('/integrations/plugins'),
+  testCollectorPlugin: (pluginId) => api.post(`/integrations/plugins/${pluginId}/test`),
+  toggleCollectorPlugin: (pluginId, enabled) => api.put(`/integrations/plugins/${pluginId}/toggle`, { enabled }),
+  getSecurityEvents: () => api.get('/integrations/security-events'),
 };
 
 // WebSocket Service with Auto-Reconnect

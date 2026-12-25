@@ -1,5 +1,10 @@
 # RIO Changelog
 
+## Phases 9–12 (Digital Twin UI, Business BI, Deployment Scripts & Full Docs)
+- Added `GET /api/analytics/business-intelligence` (SLI, 99.5% SLO, Error Budget %, Executive Health Score, idle host efficiency, honest unconfigured cloud notice).
+- Upgraded `ServiceDependencyMap.jsx` (Digital Twin What-If propagation simulator + Sync Dynamic Edges), `AnalyticsDashboard.jsx` (RIO-MAP & Reliability BI panels), and `IntegrationsConfig.jsx` (Universal Connector Plugins control grid).
+- Added `scripts/setup_windows.ps1`, `scripts/setup_linux.sh`, `scripts/validate_config.py`, `.env.example` profiles (`LITE`/`STANDARD`/`FULL`), and completed all 14 `RIO_*.md` docs in `docs/`.
+
 ## Phases 6–8 (Causal RCA, Supervisor & Pre-Remediation What-If Simulation)
 - Upgraded `DependencyGraphRanker` (`backend/rca/graph_ranker.py`) with `alternative_hypotheses`, explicit `causal_caveat`, and `simulate_failure_propagation()` Digital Twin blast-radius simulation.
 - Added `SupervisorAgent` (`agent-0`) and `SimulationAgent` (`agent-14`) to the LangGraph workflow (`backend/workflows/orchestrator.py`) and `/api/agents/`.

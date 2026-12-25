@@ -31,16 +31,22 @@ const SEVERITY_COLORS = {
 export default function AnalyticsDashboard() {
   const [data, setData] = useState(null);
   const [benchmark, setBenchmark] = useState(null);
+  const [rioMap, setRioMap] = useState(null);
+  const [bi, setBi] = useState(null);
   const [loading, setLoading] = useState(true);
 
   const fetchAnalytics = async () => {
     try {
-      const [res, bRes] = await Promise.allSettled([
+      const [res, bRes, rRes, biRes] = await Promise.allSettled([
         nexusApi.getAnalytics(),
-        nexusApi.getResearchBenchmark()
+        nexusApi.getResearchBenchmark(),
+        nexusApi.getRioMapPredictions(),
+        nexusApi.getBusinessIntelligence()
       ]);
       if (res.status === 'fulfilled') setData(res.value.data);
       if (bRes.status === 'fulfilled') setBenchmark(bRes.value.data);
+      if (rRes.status === 'fulfilled') setRioMap(rRes.value.data?.prediction || null);
+      if (biRes.status === 'fulfilled') setBi(biRes.value.data || null);
     } catch (e) {
       console.error(e);
     } finally {
@@ -282,6 +288,49 @@ export default function AnalyticsDashboard() {
           </div>
         </div>
       )}
+
+      {/* RIO-MAP Predictive Risk & Business Reliability Intelligence */}
+      <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
+        {rioMap && (
+          <div className="nexus-card p-6 space-y-3">
+            <div className="flex items-center justify-between">
+              <h3 className="text-sm font-semibold text-slate-200">RIO-MAP Live Risk Prediction ({rioMap.host})</h3>
+              <span className="text-[10px] px-2 py-0.5 rounded font-mono bg-blue-500/10 text-blue-300 border border-blue-500/30">
+                RISK {rioMap.risk_score}/100 ({rioMap.severity})
+              </span>
+            </div>
+            <p className="text-xs text-slate-400">{rioMap.recommended_investigation}</p>
+            <div className="text-xs font-mono text-slate-300 space-y-1">
+              <div>IsolationForest Index: {rioMap.iforest_score} • LOF Index: {rioMap.lof_score}</div>
+              {(rioMap.exhaustion_predictions || []).map((ex) => (
+                <div key={ex.metric} className="text-amber-300">
+                  Forecast: {ex.metric} ({ex.current_pct}%) projected to reach {ex.predicted_threshold_pct}% in ~{ex.estimated_minutes_to_threshold}m
+                </div>
+              ))}
+            </div>
+          </div>
+        )}
+
+        {bi && (
+          <div className="nexus-card p-6 space-y-3">
+            <div className="flex items-center justify-between">
+              <h3 className="text-sm font-semibold text-slate-200">Reliability & Utilization Intelligence</h3>
+              <span className="text-[10px] px-2 py-0.5 rounded font-mono bg-emerald-500/10 text-emerald-300 border border-emerald-500/30">
+                HEALTH {bi.reliability?.executive_health_score}/100
+              </span>
+            </div>
+            <div className="grid grid-cols-2 gap-2 text-xs font-mono">
+              <div>Node SLI: <span className="text-cyan-300">{bi.reliability?.node_availability_sli_pct}%</span></div>
+              <div>Endpoint SLI: <span className="text-cyan-300">{bi.reliability?.endpoint_availability_sli_pct}%</span></div>
+              <div>SLO Target: <span className="text-slate-300">{bi.reliability?.slo_target_pct}%</span></div>
+              <div>Error Budget Left: <span className="text-emerald-300">{bi.reliability?.error_budget_remaining_pct}%</span></div>
+            </div>
+            <div className="text-[11px] text-slate-400">
+              {bi.utilization_and_cost?.cloud_cost_note}
+            </div>
+          </div>
+        )}
+      </div>
     </div>
   );
 }

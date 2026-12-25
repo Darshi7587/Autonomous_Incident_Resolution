@@ -135,3 +135,78 @@ async def get_rio_map_predictions():
     host_name = socket.gethostname()
     prediction = rio_map_engine.evaluate_snapshot(host_name, snap)
     return {"prediction": prediction, "samples_in_window": len(history)}
+
+
+@router.get("/business-intelligence")
+async def get_business_and_reliability_intelligence(db: Session = Depends(get_db)):
+    """
+    Reliability Intelligence (SLI / SLO / Error Budget / Health Score) & Utilization Efficiency (Part 13).
+    Never fabricates cloud costs or fake savings when billing integrations are unconfigured.
+    """
+    import os
+    from backend.database.models import MonitoredEndpoint
+    from backend.monitoring.collector import telemetry_collector
+
+    nodes = db.query(InfrastructureNode).all()
+    total_nodes = max(1, len(nodes))
+    online_nodes = sum(1 for n in nodes if n.status == "ONLINE")
+    node_sli_pct = round((online_nodes / total_nodes) * 100.0, 2)
+
+    eps = db.query(MonitoredEndpoint).all()
+    ep_healthy = sum(1 for e in eps if e.is_healthy)
+    ep_sli_pct = round((ep_healthy / max(1, len(eps))) * 100.0, 2) if eps else 100.0
+
+    slo_target_pct = 99.5
+    allowed_error_pct = 100.0 - slo_target_pct
+    observed_error_pct = max(0.0, 100.0 - min(node_sli_pct, ep_sli_pct))
+    error_budget_remaining_pct = round(max(0.0, ((allowed_error_pct - observed_error_pct) / allowed_error_pct) * 100.0), 1)
+
+    open_crit = db.query(func.count(Incident.id)).filter(
+        Incident.severity == "CRITICAL", Incident.status.notin_(["RESOLVED", "ROLLED_BACK"])
+    ).scalar() or 0
+
+    history = telemetry_collector.get_history(limit=20)
+    avg_cpu = round(sum(float(h.get("cpu", 0.0)) for h in history) / max(1, len(history)), 2) if history else 0.0
+    avg_mem = round(sum(float(h.get("memory", 0.0)) for h in history) / max(1, len(history)), 2) if history else 0.0
+    avg_disk = round(sum(float(h.get("disk", 0.0)) for h in history) / max(1, len(history)), 2) if history else 0.0
+
+    idle_hosts = []
+    for n in nodes:
+        if n.node_type in ("host", "remote_node"):
+            c_pct = (n.metadata_json or {}).get("cpu_percent")
+            if c_pct is not None and float(c_pct) < 15.0:
+                idle_hosts.append({"node": n.name, "cpu_percent": c_pct, "status": "UNDERUTILIZED"})
+
+    recommendations = []
+    if avg_disk > 85.0:
+        recommendations.append(f"Disk utilization averages {avg_disk}% across monitored root volume; prune temporary artifacts or expand volume.")
+    if idle_hosts:
+        recommendations.append(f"{len(idle_hosts)} host(s) show <15% CPU utilization; candidate for workload consolidation.")
+    if not recommendations:
+        recommendations.append("Resource utilization within balanced operating bands.")
+
+    health_score = round(max(0.0, min(100.0, (0.5 * node_sli_pct) + (0.3 * ep_sli_pct) + (20.0 if open_crit == 0 else max(0.0, 20.0 - open_crit * 5.0)))), 1)
+    cloud_configured = bool(os.environ.get("AWS_ACCESS_KEY_ID") or os.environ.get("AZURE_SUBSCRIPTION_ID") or os.environ.get("GCP_PROJECT_ID"))
+
+    return {
+        "reliability": {
+            "node_availability_sli_pct": node_sli_pct,
+            "endpoint_availability_sli_pct": ep_sli_pct,
+            "slo_target_pct": slo_target_pct,
+            "error_budget_remaining_pct": error_budget_remaining_pct,
+            "executive_health_score": health_score,
+            "open_critical_incidents": open_crit
+        },
+        "utilization_and_cost": {
+            "avg_cpu_pct": avg_cpu,
+            "avg_memory_pct": avg_mem,
+            "avg_disk_pct": avg_disk,
+            "underutilized_hosts": idle_hosts,
+            "cloud_cost_estimates_available": cloud_configured,
+            "cloud_cost_note": (
+                "Cloud billing API active" if cloud_configured
+                else "Cloud dollar cost estimates disabled until optional AWS/Azure/GCP credentials are configured (zero fabricated savings)."
+            ),
+            "recommendations": recommendations
+        }
+    }

@@ -202,7 +202,14 @@ export default function ApplicationExplorer() {
             <option value="uptime_seconds">Sort: Uptime</option>
           </select>
           <button
-            onClick={fetchAll}
+            onClick={async () => {
+              setLoading(true);
+              try {
+                await nexusApi.getProcesses(300, sortBy, searchQuery, true);
+              } finally {
+                await fetchAll();
+              }
+            }}
             className="px-3.5 py-2 rounded-lg bg-slate-800/80 hover:bg-slate-700/80 border border-slate-700/80 text-xs font-medium text-slate-300 flex items-center gap-2"
           >
             <RefreshCw className={`w-3.5 h-3.5 ${loading ? 'animate-spin' : ''}`} />

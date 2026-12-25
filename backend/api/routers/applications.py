@@ -17,14 +17,14 @@ async def list_processes(
     search: Optional[str] = None,
     sort_by: str = "cpu_percent",
     limit: int = 300,
-    refresh: bool = True
+    refresh: bool = False
 ):
     """Retrieve live running OS applications and processes (non-surveillance metrics only)."""
     if refresh and (not node_name or node_name == process_monitor.host_name):
-        await asyncio.to_thread(process_monitor.collect_local_processes, 500)
+        await asyncio.to_thread(process_monitor.collect_local_processes, 500, 1.0)
     procs = process_monitor.get_processes(node_name=node_name, search=search, sort_by=sort_by, limit=limit)
-    if not procs and not node_name:
-        await asyncio.to_thread(process_monitor.collect_local_processes, 500)
+    if not procs and not search and not node_name:
+        await asyncio.to_thread(process_monitor.collect_local_processes, 500, 1.0)
         procs = process_monitor.get_processes(node_name=node_name, search=search, sort_by=sort_by, limit=limit)
     return procs
 

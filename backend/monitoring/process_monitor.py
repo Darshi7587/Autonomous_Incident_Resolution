@@ -27,12 +27,13 @@ class ApplicationProcessMonitor:
         self._services_lock = threading.Lock()
         self._last_collect_ts: float = 0.0
         self._last_services_ts: float = 0.0
+        self._create_times: Dict[tuple, float] = {}
         self.process_history: Dict[str, deque] = defaultdict(lambda: deque(maxlen=history_maxlen))
         self.latest_processes: Dict[str, List[Dict[str, Any]]] = {}
         self.latest_services: Dict[str, List[Dict[str, Any]]] = {}
         self.host_name = socket.gethostname()
 
-    def collect_local_processes(self, limit: int = 500, min_interval: float = 1.5) -> List[Dict[str, Any]]:
+    def collect_local_processes(self, limit: int = 500, min_interval: float = 4.0) -> List[Dict[str, Any]]:
         """Sample live OS processes with CPU %, memory MB, status, uptime, and thread count."""
         with self._collect_lock:
             now = time.time()
@@ -42,68 +43,76 @@ class ApplicationProcessMonitor:
             cpu_count = max(1, psutil.cpu_count(logical=True) or 1)
             items = []
 
-        for proc in psutil.process_iter(["pid", "name", "cpu_percent", "memory_info", "memory_percent", "status", "create_time", "num_threads"]):
-            try:
-                info = proc.info
-                name = info.get("name")
-                pid = info.get("pid")
-                if not name or pid is None:
+            for proc in psutil.process_iter(["pid", "name", "cpu_percent", "memory_info", "memory_percent", "status"]):
+                try:
+                    info = proc.info
+                    name = info.get("name")
+                    pid = info.get("pid")
+                    if not name or pid is None:
+                        continue
+                    mem_info = info.get("memory_info")
+                    mem_mb = round((mem_info.rss / (1024 * 1024)), 2) if mem_info else 0.0
+                    cpu_raw = float(info.get("cpu_percent") or 0.0)
+                    cpu_norm = round(min(100.0, cpu_raw / cpu_count), 2)
+
+                    ct_key = (pid, name)
+                    c_time = self._create_times.get(ct_key)
+                    if c_time is None:
+                        try:
+                            c_time = proc.create_time()
+                        except Exception:
+                            c_time = now
+                        self._create_times[ct_key] = c_time
+                    uptime_sec = round(max(0.0, now - c_time), 1)
+
+                    items.append({
+                        "node_name": self.host_name,
+                        "hostname": self.host_name,
+                        "pid": pid,
+                        "process_name": name,
+                        "cpu_percent": cpu_norm,
+                        "memory_mb": mem_mb,
+                        "memory_percent": round(float(info.get("memory_percent") or 0.0), 2),
+                        "status": info.get("status", "running"),
+                        "uptime_seconds": uptime_sec,
+                        "num_threads": 1
+                    })
+                except (psutil.NoSuchProcess, psutil.AccessDenied, psutil.ZombieProcess):
                     continue
-                mem_info = info.get("memory_info")
-                mem_mb = round((mem_info.rss / (1024 * 1024)), 2) if mem_info else 0.0
-                cpu_raw = float(info.get("cpu_percent") or 0.0)
-                cpu_norm = round(min(100.0, cpu_raw / cpu_count), 2)
-                c_time = info.get("create_time") or now
-                uptime_sec = round(max(0.0, now - c_time), 1)
 
-                items.append({
-                    "node_name": self.host_name,
-                    "hostname": self.host_name,
-                    "pid": pid,
-                    "process_name": name,
-                    "cpu_percent": cpu_norm,
-                    "memory_mb": mem_mb,
-                    "memory_percent": round(float(info.get("memory_percent") or 0.0), 2),
-                    "status": info.get("status", "running"),
-                    "uptime_seconds": uptime_sec,
-                    "num_threads": int(info.get("num_threads") or 1)
-                })
-            except (psutil.NoSuchProcess, psutil.AccessDenied, psutil.ZombieProcess):
-                continue
+            # Sort by CPU then memory consumption descending; store full live inventory
+            items.sort(key=lambda x: (x["cpu_percent"], x["memory_mb"]), reverse=True)
+            top_items = items[:limit]
 
-        # Sort by CPU then memory consumption descending; store full live inventory
-        items.sort(key=lambda x: (x["cpu_percent"], x["memory_mb"]), reverse=True)
-        top_items = items[:limit]
+            now_iso = datetime.now(timezone.utc).isoformat()
+            now_time = datetime.now(timezone.utc).strftime("%H:%M:%S")
 
-        now_iso = datetime.now(timezone.utc).isoformat()
-        now_time = datetime.now(timezone.utc).strftime("%H:%M:%S")
+            # Aggregate by process_name for multi-process apps (e.g. chrome, python, code, msedge)
+            agg: Dict[str, Dict[str, Any]] = {}
+            for p in items:
+                pname = p["process_name"]
+                if pname not in agg:
+                    agg[pname] = {"cpu": 0.0, "memory_mb": 0.0, "memory_percent": 0.0, "instances": 0}
+                agg[pname]["cpu"] += p["cpu_percent"]
+                agg[pname]["memory_mb"] += p["memory_mb"]
+                agg[pname]["memory_percent"] += p["memory_percent"]
+                agg[pname]["instances"] += 1
 
-        # Aggregate by process_name for multi-process apps (e.g. chrome, python, code, msedge)
-        agg: Dict[str, Dict[str, Any]] = {}
-        for p in items:
-            pname = p["process_name"]
-            if pname not in agg:
-                agg[pname] = {"cpu": 0.0, "memory_mb": 0.0, "memory_percent": 0.0, "instances": 0}
-            agg[pname]["cpu"] += p["cpu_percent"]
-            agg[pname]["memory_mb"] += p["memory_mb"]
-            agg[pname]["memory_percent"] += p["memory_percent"]
-            agg[pname]["instances"] += 1
+            with self._lock:
+                self.latest_processes[self.host_name] = items
+                self._last_collect_ts = time.time()
+                for pname, vals in agg.items():
+                    key = f"{self.host_name}:{pname.lower()}"
+                    self.process_history[key].append({
+                        "timestamp": now_iso,
+                        "time": now_time,
+                        "cpu_percent": round(vals["cpu"], 2),
+                        "memory_mb": round(vals["memory_mb"], 2),
+                        "memory_percent": round(vals["memory_percent"], 2),
+                        "instances": vals["instances"]
+                    })
 
-        with self._lock:
-            self.latest_processes[self.host_name] = items
-            self._last_collect_ts = time.time()
-            for pname, vals in agg.items():
-                key = f"{self.host_name}:{pname.lower()}"
-                self.process_history[key].append({
-                    "timestamp": now_iso,
-                    "time": now_time,
-                    "cpu_percent": round(vals["cpu"], 2),
-                    "memory_mb": round(vals["memory_mb"], 2),
-                    "memory_percent": round(vals["memory_percent"], 2),
-                    "instances": vals["instances"]
-                })
-
-        return top_items
+            return top_items
 
     def collect_local_services(self, limit: int = 40, min_interval: float = 15.0) -> List[Dict[str, Any]]:
         """Collect OS background services via Windows Service API or Linux systemd."""

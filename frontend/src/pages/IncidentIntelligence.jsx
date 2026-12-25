@@ -260,6 +260,38 @@ export default function IncidentIntelligence() {
                   <span className="text-slate-400 font-semibold uppercase tracking-wider block mb-1">Blast Radius & Impact Assessment</span>
                   <p className="text-slate-300">{incident.rca.impact_assessment}</p>
                 </div>
+                {incident.rca.structured_rca && Object.keys(incident.rca.structured_rca).length > 0 && (
+                  <div className="mt-4 pt-4 border-t border-slate-800/80 grid grid-cols-1 md:grid-cols-2 gap-3 text-[11px]">
+                    {[
+                      ['1. What Happened', incident.rca.structured_rca.what_happened],
+                      ['2. Affected Components', (incident.rca.structured_rca.affected_components || []).join(', ')],
+                      ['3. Started At', incident.rca.structured_rca.started_at],
+                      ['4. What Changed', incident.rca.structured_rca.what_changed],
+                      ['6. Likely Root Cause', incident.rca.structured_rca.likely_root_cause],
+                      ['7. Cascade Impact', incident.rca.structured_rca.cascade_impact],
+                      ['8. Recommended Action', incident.rca.structured_rca.recommended_action],
+                      ['9. Confidence Rationale', incident.rca.structured_rca.confidence_explanation],
+                      ['10. Verification Criteria', incident.rca.structured_rca.verification_criteria]
+                    ].map(([label, val]) => val ? (
+                      <div key={label} className="p-2.5 rounded bg-slate-900/50 border border-slate-800">
+                        <span className="text-indigo-300 font-semibold block">{label}</span>
+                        <span className="text-slate-300 font-mono">{val}</span>
+                      </div>
+                    ) : null)}
+                  </div>
+                )}
+                {(incident.rca.alternative_hypotheses || []).length > 0 && (
+                  <div className="mt-4 pt-3 border-t border-slate-800/80 text-[11px] space-y-1.5">
+                    <span className="text-slate-400 font-semibold uppercase tracking-wider block">Alternative Possible Causes</span>
+                    {incident.rca.alternative_hypotheses.map((alt, idx) => (
+                      <div key={idx} className="p-2 rounded bg-slate-900/40 border border-slate-800/80 flex justify-between gap-2 font-mono">
+                        <span className="text-amber-300">{alt.component}</span>
+                        <span className="text-slate-400 flex-1">{alt.rationale}</span>
+                        {alt.score != null && <span className="text-slate-300">score={alt.score}</span>}
+                      </div>
+                    ))}
+                  </div>
+                )}
               </>
             ) : (
               <div className="p-4 rounded-lg bg-slate-900/40 border border-slate-800 text-xs text-slate-400">

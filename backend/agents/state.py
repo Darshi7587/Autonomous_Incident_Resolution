@@ -26,10 +26,12 @@ class AgentWorkflowState(TypedDict):
     dependency_graph: Dict[str, Any]
     blast_radius: List[str]
     recent_deployments: List[Dict[str, Any]]
+    specialist_findings: Dict[str, Any]
 
     # Correlation & Root Cause (Agents 5, 6)
     correlated_alerts: List[Dict[str, Any]]
     rca_hypothesis: str
+    structured_rca: Optional[Dict[str, Any]]
     supporting_evidence: List[Dict[str, Any]]
     rca_confidence: float
     impact_assessment: str

@@ -124,7 +124,69 @@ class RootCauseAnalysisAgent:
         rag_boost = 0.08 if runbooks else 0.0
         confidence = min(0.97, round(0.58 + (0.07 * min(5, len(supporting_evidence))) + rag_boost, 2))
 
+        # Alternative hypotheses from topological ranking & specialist findings
+        spec = state.get("specialist_findings") or {}
+        alternatives = list(state.get("alternative_hypotheses") or [])
+        for cand in ranked_candidates[1:3]:
+            alternatives.append({
+                "component": cand.get("component"),
+                "score": cand.get("score"),
+                "rationale": "; ".join(cand.get("reasons", [])) or "Secondary downstream/upstream candidate"
+            })
+        for db_issue in (spec.get("database", {}).get("issues") or [])[:2]:
+            alternatives.append({
+                "component": db_issue.get("database"),
+                "score": 0.65,
+                "rationale": db_issue.get("summary")
+            })
+        for net_issue in (spec.get("network", {}).get("issues") or [])[:2]:
+            alternatives.append({
+                "component": net_issue.get("target"),
+                "score": 0.62,
+                "rationale": net_issue.get("error") or f"Network/HTTP failure ({net_issue.get('kind')})"
+            })
+        if not alternatives:
+            alternatives.append({
+                "component": primary_resource,
+                "score": confidence,
+                "rationale": "Single-candidate observation; insufficient multi-component divergence for secondary hypotheses."
+            })
+
+        # 10-question structured RCA output (grounded strictly in observed state)
+        structured_rca = {
+            "what_happened": state.get("incident_title") or hypothesis,
+            "affected_components": affected or [primary_resource],
+            "started_at": state.get("detection_time"),
+            "what_changed": (
+                f"{len(deployments)} container/deployment event(s) detected: "
+                + ", ".join(f"{d.get('container', d.get('service'))} ({d.get('state', d.get('change_type', 'changed'))})" for d in deployments[:3])
+                if deployments else "No recent container or deployment changes recorded in local registry."
+            ),
+            "supporting_evidence": [ev["evidence"] for ev in supporting_evidence[:5]] or ["Insufficient telemetry collected yet."],
+            "likely_root_cause": hypothesis,
+            "cascade_impact": impact,
+            "recommended_action": (
+                runbooks[0].get("recommended_action")
+                if runbooks else "Collect additional diagnostic telemetry or inspect resource logs before acting."
+            ),
+            "confidence_explanation": (
+                f"{round(confidence * 100)}% grounded confidence derived from {len(supporting_evidence)} telemetry/log evidence item(s)"
+                + (f" and RAG match '{runbooks[0].get('title')}'." if runbooks else ".")
+            ),
+            "verification_criteria": (
+                runbooks[0].get("verification_criteria")
+                if runbooks else "Observed metric returns inside dynamic baseline envelope for 30s with HTTP /health healthy."
+            ),
+            "specialist_summary": {
+                "database_issues": len(spec.get("database", {}).get("issues", [])),
+                "network_issues": len(spec.get("network", {}).get("issues", [])),
+                "security_anomalies_15m": spec.get("security", {}).get("failed_auth_15m", 0)
+            }
+        }
+
         state["rca_hypothesis"] = hypothesis
+        state["structured_rca"] = structured_rca
+        state["alternative_hypotheses"] = alternatives[:5]
         state["supporting_evidence"] = supporting_evidence
         state["rca_confidence"] = confidence
         state["impact_assessment"] = impact

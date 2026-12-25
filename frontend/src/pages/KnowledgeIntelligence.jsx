@@ -191,6 +191,31 @@ export default function KnowledgeIntelligence() {
                   <span className="text-slate-500 font-medium flex-shrink-0">Verification:</span>
                   <span className="text-slate-300 text-[11px]">{rb.verification_criteria}</span>
                 </div>
+                <div className="flex items-center justify-between pt-2 border-t border-slate-800/80 text-[11px]">
+                  <span className="font-mono text-slate-400">
+                    Effectiveness: {rb.effectiveness_rate != null ? `${rb.effectiveness_rate}%` : 'Untested'} ({rb.success_count || 0}✓ / {rb.failure_count || 0}✕)
+                  </span>
+                  <div className="flex gap-1.5">
+                    <button
+                      onClick={async () => {
+                        await nexusApi.recordRunbookFeedback(rb.id, true);
+                        await fetchRunbooks();
+                      }}
+                      className="px-2 py-0.5 rounded bg-emerald-500/10 hover:bg-emerald-500/20 border border-emerald-500/30 text-emerald-300 font-mono"
+                    >
+                      +Worked
+                    </button>
+                    <button
+                      onClick={async () => {
+                        await nexusApi.recordRunbookFeedback(rb.id, false);
+                        await fetchRunbooks();
+                      }}
+                      className="px-2 py-0.5 rounded bg-rose-500/10 hover:bg-rose-500/20 border border-rose-500/30 text-rose-300 font-mono"
+                    >
+                      -Failed
+                    </button>
+                  </div>
+                </div>
               </div>
             </div>
           </div>

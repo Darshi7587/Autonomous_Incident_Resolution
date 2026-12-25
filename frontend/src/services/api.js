@@ -70,10 +70,13 @@ export const nexusApi = {
   getRunbooks: () => api.get('/knowledge/runbooks'),
   createRunbook: (payload) => api.post('/knowledge/runbooks', payload),
   searchKnowledge: (query, category) => api.post('/knowledge/search', { query, category }),
+  recordRunbookFeedback: (runbookId, success) => api.post('/knowledge/feedback', { runbook_id: runbookId, success }),
 
   // Multi-Node RIO Agents
-  getRegisteredNodes: () => api.get('/nodes/'),
+  getRegisteredNodes: (hostGroup) => api.get('/nodes/', { params: hostGroup && hostGroup !== 'ALL' ? { host_group: hostGroup } : {} }),
   registerNode: (payload) => api.post('/nodes/register', payload),
+  bulkRegisterNodes: (nodes) => api.post('/nodes/bulk-register', { nodes }),
+  updateNodeLabels: (nodeId, hostGroup, labels) => api.put(`/nodes/${nodeId}/labels`, { host_group: hostGroup, labels }),
   getNodeHistory: (nodeName, limit = 60) => api.get(`/nodes/${encodeURIComponent(nodeName)}/history`, { params: { limit } }),
   deleteNode: (nodeId) => api.delete(`/nodes/${nodeId}`),
 
@@ -119,6 +122,7 @@ export const nexusApi = {
   getChaosLabScenarios: () => api.get('/chaos/scenarios'),
   getChaosExperiments: (limit = 30) => api.get('/chaos/experiments', { params: { limit } }),
   runChaosExperiment: (scenario, target = 'isolated-chaos-lab') => api.post('/chaos/experiments/run', { scenario, target }),
+  stopChaosExperiments: () => api.post('/chaos/experiments/stop'),
   getResearchBenchmark: () => api.get('/chaos/benchmark'),
   runResearchBenchmark: () => api.post('/chaos/benchmark/run'),
 
@@ -137,6 +141,9 @@ export const nexusApi = {
   testCollectorPlugin: (pluginId) => api.post(`/integrations/plugins/${pluginId}/test`),
   toggleCollectorPlugin: (pluginId, enabled) => api.put(`/integrations/plugins/${pluginId}/toggle`, { enabled }),
   getSecurityEvents: () => api.get('/integrations/security-events'),
+  getPrometheusTargets: () => api.get('/integrations/prometheus/targets'),
+  verifyLokiIngestion: () => api.post('/integrations/loki/verify-ingestion'),
+  queryLokiLogs: (query = '{job=~".+"}', limit = 40) => api.get('/integrations/loki/logs', { params: { query, limit } }),
 };
 
 // WebSocket Service with Auto-Reconnect

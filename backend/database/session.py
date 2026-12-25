@@ -52,12 +52,22 @@ def _migrate_existing_tables():
             "agent_version": "VARCHAR(32)",
             "is_remote": "BOOLEAN DEFAULT 0" if db_url.startswith("sqlite") else "BOOLEAN DEFAULT FALSE",
             "node_token_hash": "VARCHAR(128)",
-            "last_heartbeat": "DATETIME" if db_url.startswith("sqlite") else "TIMESTAMP"
+            "last_heartbeat": "DATETIME" if db_url.startswith("sqlite") else "TIMESTAMP",
+            "host_group": "VARCHAR(64) DEFAULT 'default'",
+            "labels_json": "JSON"
         }
         with engine.begin() as conn:
             for col_name, col_def in migrations.items():
                 if col_name not in existing_cols:
                     conn.execute(text(f"ALTER TABLE infrastructure_nodes ADD COLUMN {col_name} {col_def}"))
+
+    if "rca_reports" in inspector.get_table_names():
+        rca_cols = {col["name"] for col in inspector.get_columns("rca_reports")}
+        with engine.begin() as conn:
+            if "structured_rca_json" not in rca_cols:
+                conn.execute(text("ALTER TABLE rca_reports ADD COLUMN structured_rca_json JSON"))
+            if "alternative_hypotheses_json" not in rca_cols:
+                conn.execute(text("ALTER TABLE rca_reports ADD COLUMN alternative_hypotheses_json JSON"))
 
 
 def init_db():

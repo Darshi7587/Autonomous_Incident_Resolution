@@ -28,6 +28,12 @@ class NodeRegisterRequest(BaseModel):
     ip_address: Optional[str] = Field(default=None, max_length=64)
     node_type: str = Field(default="remote_node", max_length=64)
     agent_version: str = Field(default="2.1.0", max_length=32)
+    host_group: str = Field(default="default", max_length=64)
+    labels: Dict[str, str] = {}
+
+
+class BulkNodeRegisterRequest(BaseModel):
+    nodes: List[NodeRegisterRequest] = Field(..., min_length=1, max_length=50)
 
 
 class NodeTelemetryPayload(BaseModel):
@@ -82,6 +88,8 @@ def register_node(
         node.os_platform = payload.os_platform
         node.ip_address = payload.ip_address or node.ip_address
         node.agent_version = payload.agent_version
+        node.host_group = payload.host_group or node.host_group or "default"
+        node.labels_json = {**(node.labels_json or {}), **(payload.labels or {})}
         node.is_remote = True
         node.node_token_hash = token_hash
         node.last_heartbeat = None
@@ -97,6 +105,8 @@ def register_node(
             ip_address=payload.ip_address,
             os_platform=payload.os_platform,
             agent_version=payload.agent_version,
+            host_group=payload.host_group or "default",
+            labels_json=payload.labels or {},
             is_remote=True,
             node_token_hash=token_hash,
             last_heartbeat=None,
@@ -123,9 +133,42 @@ def register_node(
     return {
         "node_id": node.id,
         "hostname": node.name,
+        "host_group": node.host_group,
+        "labels": node.labels_json or {},
         "node_token": raw_token,
         "heartbeat_interval_seconds": max(5, settings.NODE_HEARTBEAT_TIMEOUT_SECONDS // 3)
     }
+
+
+@router.post("/bulk-register")
+def bulk_register_nodes(
+    payload: BulkNodeRegisterRequest,
+    db: Session = Depends(get_db),
+    current_user: dict = Depends(get_current_user)
+):
+    """Bulk register multiple authorized hosts in one request and return per-host onboarding tokens."""
+    registered = []
+    for item in payload.nodes:
+        registered.append(register_node(item, db=db, current_user=current_user))
+    return {"count": len(registered), "nodes": registered}
+
+
+@router.put("/{node_id}/labels")
+def update_node_labels(
+    node_id: str,
+    host_group: str = Body(default="default", embed=True),
+    labels: Dict[str, str] = Body(default={}, embed=True),
+    db: Session = Depends(get_db),
+    current_user: dict = Depends(get_current_user)
+):
+    """Assign host_group and key-value labels to any monitored host."""
+    node = db.query(InfrastructureNode).filter(InfrastructureNode.id == node_id).first()
+    if not node:
+        raise HTTPException(status_code=404, detail="Node not found")
+    node.host_group = host_group.strip() or "default"
+    node.labels_json = labels
+    db.commit()
+    return {"id": node.id, "name": node.name, "host_group": node.host_group, "labels": node.labels_json}
 
 
 @router.post("/heartbeat")
@@ -281,9 +324,12 @@ def update_node_remote_config(
 
 
 @router.get("/")
-def list_all_nodes(db: Session = Depends(get_db)):
-    """List all local and remote nodes with live connection status, heartbeat freshness, and active incident counts."""
-    nodes = db.query(InfrastructureNode).all()
+def list_all_nodes(host_group: Optional[str] = None, label: Optional[str] = None, db: Session = Depends(get_db)):
+    """List all local and remote nodes with live connection status, host groups, labels, and incident counts."""
+    query = db.query(InfrastructureNode)
+    if host_group and host_group != "ALL":
+        query = query.filter(InfrastructureNode.host_group == host_group)
+    nodes = query.all()
     open_incidents = db.query(Incident).filter(
         Incident.status.notin_(["RESOLVED", "ROLLED_BACK", "ESCALATED"])
     ).all()
@@ -301,6 +347,15 @@ def list_all_nodes(db: Session = Depends(get_db)):
                 if hb < hb_cutoff:
                     conn_status = "OFFLINE"
 
+        node_labels = n.labels_json or {}
+        if label:
+            k, _, v = label.partition("=")
+            if v:
+                if node_labels.get(k) != v:
+                    continue
+            elif k not in node_labels:
+                continue
+
         active_cnt = sum(1 for inc in open_incidents if n.name in (inc.affected_resources or []))
         result.append({
             "id": n.id,
@@ -310,6 +365,8 @@ def list_all_nodes(db: Session = Depends(get_db)):
             "ip_address": n.ip_address,
             "os_platform": n.os_platform or (n.metadata_json or {}).get("os"),
             "agent_version": n.agent_version,
+            "host_group": n.host_group or "default",
+            "labels": node_labels,
             "is_remote": bool(n.is_remote),
             "last_heartbeat": n.last_heartbeat.isoformat() if n.last_heartbeat else None,
             "last_seen": n.last_seen.isoformat() if n.last_seen else None,

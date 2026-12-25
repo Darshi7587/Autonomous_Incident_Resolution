@@ -74,3 +74,28 @@ async def search_knowledge(
         "results_count": len(results),
         "matches": results
     }
+
+
+@router.post("/feedback")
+async def record_runbook_feedback(
+    runbook_id: str = Body(..., embed=True),
+    success: bool = Body(..., embed=True),
+    db: Session = Depends(get_db),
+    current_user: dict = Depends(get_current_user)
+):
+    """Record operator or validation feedback on whether a runbook resolved the incident."""
+    chroma_store = get_chroma_store()
+    try:
+        updated = chroma_store.record_feedback(runbook_id=runbook_id, success=success)
+    except KeyError as ke:
+        raise HTTPException(status_code=404, detail=str(ke))
+
+    AuditLogger.log_event(
+        session=db,
+        actor=current_user.get("username", "operator"),
+        action="RECORD_RUNBOOK_FEEDBACK",
+        target_type="RUNBOOK",
+        target_id=runbook_id,
+        details={"success": success, "effectiveness_rate": updated.get("effectiveness_rate")}
+    )
+    return updated

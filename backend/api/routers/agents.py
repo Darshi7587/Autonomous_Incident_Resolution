@@ -111,6 +111,34 @@ AGENTS_CATALOG = [
         "responsibility": "Simulates pre-remediation blast radius and reversibility before action execution.",
         "default_task": "Running what-if propagation check",
         "default_tools": ["graph_ranker.simulate_failure_propagation"]
+    },
+    {
+        "id": "agent-15",
+        "name": "Database Investigation Agent",
+        "responsibility": "Inspects live read-only DB targets, query latency, and pool saturation.",
+        "default_task": "Auditing connected database health",
+        "default_tools": ["database_targets.inspect"]
+    },
+    {
+        "id": "agent-16",
+        "name": "Network Investigation Agent",
+        "responsibility": "Checks DNS resolution, ICMP/TCP reachability, and HTTP/TLS probe failures.",
+        "default_task": "Auditing network probes & endpoints",
+        "default_tools": ["network_probes.inspect", "endpoints.inspect"]
+    },
+    {
+        "id": "agent-17",
+        "name": "Security Investigation Agent",
+        "responsibility": "Scans audit logs for auth brute-force attempts and RBAC policy denials.",
+        "default_task": "Scanning 15m security audit window",
+        "default_tools": ["audit_logs.scan_auth"]
+    },
+    {
+        "id": "agent-18",
+        "name": "Learning and Knowledge Agent",
+        "responsibility": "Indexes verified resolutions and outcome metrics back into ChromaDB RAG.",
+        "default_task": "Updating operational knowledge base",
+        "default_tools": ["chromadb.index_historical_incident"]
     }
 ]
 

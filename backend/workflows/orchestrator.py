@@ -20,6 +20,12 @@ from backend.agents.execution_agent import AutonomousExecutionAgent
 from backend.agents.validation_agent import ValidationRecoveryAgent
 from backend.agents.supervisor_agent import SupervisorAgent
 from backend.agents.simulation_agent import SimulationAgent
+from backend.agents.specialist_agents import (
+    DatabaseInvestigationAgent,
+    NetworkInvestigationAgent,
+    SecurityInvestigationAgent,
+    LearningAgent,
+)
 
 from backend.integrations.prometheus.client import PrometheusClient
 from backend.integrations.loki.client import LokiClient
@@ -79,6 +85,10 @@ class NexusAIOpsOrchestrator:
         self.agent_simulation = SimulationAgent()
         self.agent_execution = AutonomousExecutionAgent(docker_client)
         self.agent_validation = ValidationRecoveryAgent(prom_client, docker_client, baseline_estimator)
+        self.agent_db = DatabaseInvestigationAgent()
+        self.agent_network = NetworkInvestigationAgent()
+        self.agent_security = SecurityInvestigationAgent()
+        self.agent_learning = LearningAgent(chroma_store)
 
         self.workflow = self._build_graph()
 
@@ -162,12 +172,16 @@ class NexusAIOpsOrchestrator:
         graph.add_node("agent_deployment", self._wrap_agent(self.agent_deployment))
         graph.add_node("agent_correlation", self._wrap_agent(self.agent_correlation))
         graph.add_node("agent_rag", self._wrap_agent(self.agent_rag))
+        graph.add_node("agent_db", self._wrap_agent(self.agent_db))
+        graph.add_node("agent_network", self._wrap_agent(self.agent_network))
+        graph.add_node("agent_security", self._wrap_agent(self.agent_security))
         graph.add_node("agent_rca", self._wrap_agent(self.agent_rca))
         graph.add_node("agent_risk", self._wrap_agent(self.agent_risk))
         graph.add_node("agent_remediation", self._wrap_agent(self.agent_remediation))
         graph.add_node("agent_simulation", self._wrap_agent(self.agent_simulation))
         graph.add_node("agent_execution", self._wrap_agent(self.agent_execution))
         graph.add_node("agent_validation", self._wrap_agent(self.agent_validation))
+        graph.add_node("agent_learning", self._wrap_agent(self.agent_learning))
 
         graph.set_entry_point("agent_supervisor")
         graph.add_edge("agent_supervisor", "agent_discovery")
@@ -178,7 +192,10 @@ class NexusAIOpsOrchestrator:
         graph.add_edge("agent_dependency", "agent_deployment")
         graph.add_edge("agent_deployment", "agent_correlation")
         graph.add_edge("agent_correlation", "agent_rag")
-        graph.add_edge("agent_rag", "agent_rca")
+        graph.add_edge("agent_rag", "agent_db")
+        graph.add_edge("agent_db", "agent_network")
+        graph.add_edge("agent_network", "agent_security")
+        graph.add_edge("agent_security", "agent_rca")
         graph.add_edge("agent_rca", "agent_risk")
         graph.add_edge("agent_risk", "agent_remediation")
         graph.add_edge("agent_remediation", "agent_simulation")
@@ -198,7 +215,8 @@ class NexusAIOpsOrchestrator:
         )
 
         graph.add_edge("agent_execution", "agent_validation")
-        graph.add_edge("agent_validation", END)
+        graph.add_edge("agent_validation", "agent_learning")
+        graph.add_edge("agent_learning", END)
 
         return graph.compile()
 
@@ -238,8 +256,10 @@ class NexusAIOpsOrchestrator:
                 "dependency_graph": {},
                 "blast_radius": [],
                 "recent_deployments": [],
+                "specialist_findings": {},
                 "correlated_alerts": [],
                 "rca_hypothesis": "",
+                "structured_rca": None,
                 "supporting_evidence": [],
                 "rca_confidence": 0.0,
                 "impact_assessment": "",
@@ -285,7 +305,9 @@ class NexusAIOpsOrchestrator:
                     affected_services_json=final_state.get("blast_radius", []),
                     confidence_score=final_state.get("rca_confidence", 0.0),
                     impact_assessment=final_state.get("impact_assessment", ""),
-                    llm_model_used=final_state.get("llm_model_used")
+                    llm_model_used=final_state.get("llm_model_used"),
+                    structured_rca_json=final_state.get("structured_rca") or {},
+                    alternative_hypotheses_json=final_state.get("alternative_hypotheses") or []
                 )
                 db.add(rca_rec)
 

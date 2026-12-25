@@ -89,6 +89,12 @@ async def run_chaos_experiment(
         raise HTTPException(status_code=403, detail=str(pe))
 
 
+@router.post("/experiments/stop")
+def stop_chaos_experiments(current_user: dict = Depends(get_current_user)):
+    """Stop all active controlled chaos stress tasks cleanly."""
+    return chaos_runner.stop_active()
+
+
 @router.get("/benchmark")
 def get_research_benchmark():
     return _load_or_compute_benchmark(force_recompute=False)

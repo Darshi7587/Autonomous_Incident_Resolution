@@ -25,6 +25,8 @@ export default function LiveInfrastructure() {
   const [newNodeName, setNewNodeName] = useState('');
   const [newNodeIp, setNewNodeIp] = useState('');
   const [newNodeOs, setNewNodeOs] = useState('Linux');
+  const [newNodeGroup, setNewNodeGroup] = useState('default');
+  const [groupFilter, setGroupFilter] = useState('ALL');
   const [issuedToken, setIssuedToken] = useState(null);
   const [loading, setLoading] = useState(true);
   const [restarting, setRestarting] = useState(null);
@@ -37,7 +39,7 @@ export default function LiveInfrastructure() {
     try {
       const results = await Promise.allSettled([
         nexusApi.getNodes(),
-        nexusApi.getRegisteredNodes(),
+        nexusApi.getRegisteredNodes(groupFilter),
         nexusApi.getHostLive(),
         nexusApi.getContainers(),
         nexusApi.getEndpoints(),
@@ -66,11 +68,13 @@ export default function LiveInfrastructure() {
       const res = await nexusApi.registerNode({
         hostname: newNodeName.trim(),
         ip_address: newNodeIp.trim() || '127.0.0.1',
-        os_platform: newNodeOs
+        os_platform: newNodeOs,
+        host_group: (newNodeGroup || 'default').trim()
       });
       setIssuedToken({ node: res.data?.hostname || newNodeName.trim(), token: res.data?.node_token });
       setNewNodeName('');
       setNewNodeIp('');
+      setNewNodeGroup('default');
       addNotification({
         type: 'success',
         title: 'Remote RIO Node Registered',
@@ -449,6 +453,13 @@ export default function LiveInfrastructure() {
               <option value="Linux">Linux</option>
               <option value="Windows">Windows</option>
             </select>
+            <input
+              type="text"
+              placeholder="Group (e.g. prod-eu)"
+              value={newNodeGroup || ''}
+              onChange={(e) => setNewNodeGroup && setNewNodeGroup(e.target.value)}
+              className="px-2.5 py-1.5 rounded bg-slate-900 border border-slate-700 text-slate-100 w-32"
+            />
             <button type="submit" className="px-3 py-1.5 rounded bg-blue-600 hover:bg-blue-500 text-white font-medium">
               + Register Node
             </button>
@@ -482,7 +493,7 @@ export default function LiveInfrastructure() {
                 </span>
               </div>
               <div className="text-[11px] font-mono text-slate-400">
-                {rn.os_platform || rn.node_type} • {rn.ip_address} • agent {rn.agent_version || 'local'}
+                {rn.os_platform || rn.node_type} • {rn.ip_address} • group: {rn.host_group || 'default'} • agent {rn.agent_version || 'local'}
               </div>
               <div className="text-[10px] font-mono text-slate-500 mt-1">
                 CPU {rn.metadata?.cpu_percent ?? '--'}% • Mem {rn.metadata?.memory_percent ?? '--'}% • HB: {rn.last_heartbeat ? new Date(rn.last_heartbeat).toLocaleTimeString() : 'N/A'}

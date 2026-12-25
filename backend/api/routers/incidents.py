@@ -137,7 +137,9 @@ async def get_incident(incident_id: str, db: Session = Depends(get_db)):
             "affected_services": rca.affected_services_json,
             "confidence_score": rca.confidence_score,
             "impact_assessment": rca.impact_assessment,
-            "llm_model_used": rca.llm_model_used
+            "llm_model_used": rca.llm_model_used,
+            "structured_rca": rca.structured_rca_json or {},
+            "alternative_hypotheses": rca.alternative_hypotheses_json or []
         } if rca else None,
         "remediation_plan": {
             "id": plan.id,

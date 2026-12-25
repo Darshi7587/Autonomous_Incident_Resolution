@@ -1,8 +1,8 @@
 # RIO / NEXUS AI — API Documentation
 
-**Base URL**: `http://localhost:8000`  
-**OpenAPI Docs**: `http://localhost:8000/docs`  
-**WebSocket Stream**: `ws://localhost:8000/ws/events`
+**Base URL**: `http://localhost:8888`  
+**OpenAPI Docs**: `http://localhost:8888/docs`  
+**WebSocket Stream**: `ws://localhost:8888/ws/events`
 
 ---
 

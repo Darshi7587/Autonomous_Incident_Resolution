@@ -34,6 +34,8 @@ class InfrastructureNode(Base):
     is_remote = Column(Boolean, default=False)
     node_token_hash = Column(String(128), nullable=True)
     last_heartbeat = Column(DateTime, nullable=True)
+    host_group = Column(String(64), default="default")
+    labels_json = Column(JSON, default=dict)
     metadata_json = Column(JSON, default=dict)
     last_seen = Column(DateTime, default=lambda: datetime.now(timezone.utc))
 
@@ -131,6 +133,8 @@ class RCAReport(Base):
     confidence_score = Column(Float, default=0.0)
     impact_assessment = Column(Text, nullable=True)
     llm_model_used = Column(String(64), nullable=True)
+    structured_rca_json = Column(JSON, default=dict)
+    alternative_hypotheses_json = Column(JSON, default=list)
     created_at = Column(DateTime, default=lambda: datetime.now(timezone.utc))
 
     incident = relationship("Incident", back_populates="rca_reports")

@@ -260,6 +260,23 @@ class ChromaKnowledgeStore:
         self.collection.upsert(ids=[runbook_id], documents=[doc], metadatas=[meta])
         return {"id": runbook_id, **meta, "content": doc}
 
+    def record_feedback(self, runbook_id: str, success: bool) -> Dict[str, Any]:
+        """Track remediation outcome feedback per runbook for effectiveness ranking."""
+        existing = self.collection.get(ids=[runbook_id], include=["documents", "metadatas"])
+        if not existing or not existing.get("ids"):
+            raise KeyError(f"Runbook '{runbook_id}' not found")
+        doc = existing["documents"][0]
+        meta = dict(existing["metadatas"][0] or {})
+        succ = int(meta.get("success_count", 0)) + (1 if success else 0)
+        fail = int(meta.get("failure_count", 0)) + (0 if success else 1)
+        total = succ + fail
+        eff = round((succ / total) * 100.0, 1) if total > 0 else 0.0
+        meta["success_count"] = succ
+        meta["failure_count"] = fail
+        meta["effectiveness_rate"] = eff
+        self.collection.upsert(ids=[runbook_id], documents=[doc], metadatas=[meta])
+        return {"id": runbook_id, **meta}
+
     def query_runbooks(self, query_text: str, n_results: int = 3, category: Optional[str] = None) -> List[Dict[str, Any]]:
         """Perform semantic similarity search over runbooks and historical RCAs."""
         try:
@@ -282,6 +299,7 @@ class ChromaKnowledgeStore:
 
                 for doc_id, doc, meta, dist in zip(ids, docs, metadatas, distances):
                     similarity = round(max(0.0, 1.0 - (dist / 2.0)), 3)
+                    eff_boost = (float(meta.get("effectiveness_rate", 0.0)) / 100.0) * 0.08
                     matched_docs.append({
                         "id": doc_id,
                         "title": meta.get("title", "Runbook"),
@@ -290,9 +308,13 @@ class ChromaKnowledgeStore:
                         "risk_level": meta.get("risk_level", "MEDIUM"),
                         "recommended_action": meta.get("recommended_action", "reload_service"),
                         "verification_criteria": meta.get("verification_criteria", ""),
-                        "similarity_score": similarity,
+                        "success_count": int(meta.get("success_count", 0)),
+                        "failure_count": int(meta.get("failure_count", 0)),
+                        "effectiveness_rate": float(meta.get("effectiveness_rate", 0.0)),
+                        "similarity_score": round(min(1.0, similarity + eff_boost), 3),
                         "document": doc
                     })
+                matched_docs.sort(key=lambda x: x["similarity_score"], reverse=True)
             return matched_docs
         except Exception as e:
             logger.error(f"Error querying ChromaDB: {e}")

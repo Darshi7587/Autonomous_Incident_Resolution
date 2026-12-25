@@ -117,12 +117,23 @@ export default function ChaosLab() {
           </p>
         </div>
 
-        <button
-          onClick={loadData}
-          className="px-3.5 py-2 rounded-lg bg-slate-800/80 hover:bg-slate-700/80 border border-slate-700/80 text-xs font-medium text-slate-300 flex items-center gap-2"
-        >
-          <RefreshCw className="w-3.5 h-3.5" /> Refresh Lab
-        </button>
+        <div className="flex items-center gap-2">
+          <button
+            onClick={async () => {
+              const res = await nexusApi.stopChaosExperiments();
+              addNotification({ type: 'info', title: 'Chaos Stopped', message: `Halted ${res.data?.count ?? 0} active test task(s).`, timestamp: new Date().toLocaleTimeString() });
+            }}
+            className="px-3.5 py-2 rounded-lg bg-rose-600/20 hover:bg-rose-600/30 border border-rose-500/30 text-xs font-medium text-rose-200 flex items-center gap-1.5"
+          >
+            <XCircle className="w-3.5 h-3.5" /> Stop Active Chaos
+          </button>
+          <button
+            onClick={loadData}
+            className="px-3.5 py-2 rounded-lg bg-slate-800/80 hover:bg-slate-700/80 border border-slate-700/80 text-xs font-medium text-slate-300 flex items-center gap-2"
+          >
+            <RefreshCw className="w-3.5 h-3.5" /> Refresh Lab
+          </button>
+        </div>
       </div>
 
       {/* Explicit Isolation Banner */}

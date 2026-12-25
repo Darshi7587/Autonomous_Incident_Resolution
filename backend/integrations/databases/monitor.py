@@ -41,6 +41,8 @@ class DatabaseMonitor:
             return self._probe_mysql(host, port or 3306, db_name, username, password)
         if dtype == "mongodb":
             return self._probe_mongodb(host, port or 27017, db_name, username, password)
+        if dtype in ("mssql", "sqlserver"):
+            return self._probe_mssql(host, port or 1433, db_name or "master", username, password)
         return {"available": False, "status": "UNSUPPORTED_TYPE", "error": f"Unknown db_type '{db_type}'"}
 
     def _probe_sqlite(self, path: str) -> Dict[str, Any]:
@@ -199,6 +201,25 @@ class DatabaseMonitor:
             }
         except ImportError:
             return self._probe_tcp_fallback("MongoDB", host, port, t0, "pymongo not installed; TCP reachability checked")
+        except Exception as e:
+            return {"available": False, "status": "UNREACHABLE", "latency_ms": round((time.time() - t0) * 1000.0, 2), "error": str(e)}
+
+    def _probe_mssql(self, host: str, port: int, db_name: str, username: Optional[str], password: Optional[str]) -> Dict[str, Any]:
+        t0 = time.time()
+        try:
+            import pymssql
+            conn = pymssql.connect(server=host, port=port, user=username, password=password, database=db_name, timeout=3, login_timeout=3)
+            cur = conn.cursor()
+            cur.execute("SELECT 1")
+            conn.close()
+            return {
+                "available": True,
+                "status": "HEALTHY",
+                "latency_ms": round((time.time() - t0) * 1000.0, 2),
+                "details": {"engine": "Microsoft SQL Server"}
+            }
+        except ImportError:
+            return self._probe_tcp_fallback("Microsoft SQL Server", host, port, t0, "pymssql not installed; TCP reachability checked")
         except Exception as e:
             return {"available": False, "status": "UNREACHABLE", "latency_ms": round((time.time() - t0) * 1000.0, 2), "error": str(e)}
 

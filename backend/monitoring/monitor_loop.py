@@ -6,6 +6,7 @@ import time
 from datetime import datetime, timezone, timedelta
 from backend.core.config import settings
 from backend.core.telemetry import live_telemetry_store
+from backend.core.event_bus import event_bus
 from backend.monitoring.collector import telemetry_collector
 from backend.monitoring.process_monitor import process_monitor
 from backend.integrations.databases.monitor import db_monitor
@@ -83,7 +84,14 @@ class ContinuousMonitorLoop:
                         orchestrator=orchestrator
                     )
 
-                # Broadcast real telemetry tick to connected WebSocket clients
+                # Broadcast real telemetry tick to connected WebSocket clients and EventBus
+                await event_bus.publish("telemetry_tick", {
+                    "host": host_name,
+                    "cpu": snapshot["cpu"],
+                    "memory": snapshot["memory"],
+                    "disk": snapshot["disk"],
+                    "source": snapshot["source"]
+                }, source="monitor_loop")
                 await ws_hub.broadcast("telemetry_tick", {
                     "time": snapshot["time"],
                     "timestamp": snapshot["timestamp"],

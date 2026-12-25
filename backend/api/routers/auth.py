@@ -3,6 +3,7 @@ from sqlalchemy.orm import Session
 from backend.database.session import get_db
 from backend.database.models import User
 from backend.core.security import hash_password, verify_password, create_access_token, get_current_user, require_role
+from backend.core.audit import AuditLogger
 
 router = APIRouter(prefix="/auth", tags=["Authentication & RBAC"])
 
@@ -15,6 +16,13 @@ def login(
     """Authenticate user credentials and issue a signed JWT token."""
     user = db.query(User).filter(User.username == username).first()
     if not user or not verify_password(password, user.hashed_password):
+        AuditLogger.log_event(
+            session=db,
+            actor=username or "unknown",
+            action="AUTH_LOGIN_FAILED",
+            target_type="USER",
+            target_id=username or "unknown"
+        )
         raise HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED,
             detail="Invalid username or password"

@@ -8,7 +8,8 @@
 | Command Center, Incident Management, Incident Intelligence | **Fully Implemented & Tested** | Live host/OTel/DB telemetry, lifecycle state machine, WebSocket push |
 | Host & Application/Process Explorer (`psutil`) | **Fully Implemented & Tested (Phase 1)** | Collects PID, PPID, start time, exe path, owner, hostname, pagination, grouped app baselines, parent-child tree & browser runtime privacy notice |
 | Distributed RIO Node Agent (`node_agent/rio_agent.py`) | **Fully Implemented & Tested (Phase 2)** | Machine ID, disk I/O, network ifaces, Docker/apps summary, offline JSONL buffer, `event_id` deduplication, `--diagnose`, remote config & install/uninstall scripts |
-| Databases (PostgreSQL, MySQL, Redis, MongoDB, SQLite) & Network | **Implemented & Tested** | Read-only SQLite verified live; external DBs wait for configured instances; Phase 3 adds MSSQL + plugin registry |
+| Databases (PostgreSQL, MySQL, Redis, MongoDB, MSSQL, SQLite) & Network | **Fully Implemented & Tested (Phase 3)** | Read-only SQLite live + MSSQL/PG/MySQL/Redis/MongoDB probes & TCP fallbacks |
+| Plugin Collectors (Web Runtimes, Cloud Optional, Security Events, EventBus) | **Fully Implemented & Tested (Phase 3–4)** | Modular `CollectorRegistry` with enable/disable/test endpoints, `TelemetryEventBus`, `AUTH_LOGIN_FAILED` security tracking |
 | Docker & Kubernetes Intelligence | **Implemented (Env-Dependent)** | Graceful `OFFLINE` / `DISCONNECTED` when Docker Desktop VM or cluster unavailable |
 | Prometheus, Loki, Blackbox, Ollama Integrations | **Implemented (Optional Local Stack)** | Real HTTP probes; Blackbox distinguishes `TLS_CERT_VERIFICATION_FAILED`; Ollama falls back deterministically |
 | Predictive Intelligence & `RIO-MAP` | **Partially Implemented (Upgrading in Phase 5)** | Dynamic IQR/MAD, CUSUM, Isolation Forest exist; adding LOF, EWMA, disk/memory exhaustion forecasting & calibrated `RIO-MAP` |

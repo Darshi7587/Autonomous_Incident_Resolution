@@ -211,3 +211,47 @@ async def update_integration_endpoint(
         details={"old_url": old_url, "new_url": cfg.endpoint_url}
     )
     return {"id": integration_id, "endpoint_url": cfg.endpoint_url, "status": "UPDATED"}
+
+
+@router.get("/plugins")
+async def list_collector_plugins():
+    """List modular universal infrastructure connector plugins with live health & errors."""
+    from backend.integrations.connectors import collector_registry
+    return {"plugins": await collector_registry.list_with_status()}
+
+
+@router.post("/plugins/{plugin_id}/test")
+async def test_collector_plugin(plugin_id: str):
+    """Run an on-demand connection check for a specific universal collector plugin."""
+    from backend.integrations.connectors import collector_registry
+    plugin = collector_registry.get(plugin_id)
+    if not plugin:
+        raise HTTPException(status_code=404, detail=f"Plugin '{plugin_id}' not found")
+    res = await plugin.test_connection()
+    return plugin.to_metadata(res)
+
+
+@router.put("/plugins/{plugin_id}/toggle")
+def toggle_collector_plugin(plugin_id: str, enabled: bool = Body(..., embed=True)):
+    """Enable or disable a modular connector plugin cleanly."""
+    from backend.integrations.connectors import collector_registry
+    plugin = collector_registry.get(plugin_id)
+    if not plugin:
+        raise HTTPException(status_code=404, detail=f"Plugin '{plugin_id}' not found")
+    plugin.enabled = enabled
+    return plugin.to_metadata({"status": "ENABLED" if enabled else "DISABLED"})
+
+
+@router.get("/security-events")
+async def get_security_events():
+    """Retrieve live security monitoring findings (failed auth spikes, RBAC denials, optional Wazuh)."""
+    from backend.integrations.connectors import collector_registry
+    sec_plugin = collector_registry.get("security_events")
+    return await sec_plugin.collect()
+
+
+@router.get("/event-bus")
+def get_recent_bus_events(topic: str = None, limit: int = 40):
+    """Inspect recent normalized messages processed by TelemetryEventBus."""
+    from backend.core.event_bus import event_bus
+    return {"events": event_bus.recent_events(topic=topic, limit=limit)}

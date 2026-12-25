@@ -1,5 +1,10 @@
 # RIO Changelog
 
+## Phases 3–4 (Universal Plugin Connectors & Telemetry Event Bus)
+- Built modular `CollectorPlugin` registry (`backend/integrations/connectors.py`) covering OS Host, Docker, Kubernetes, Web/App Runtimes, Databases (added MSSQL), Optional Cloud (AWS/Azure/GCP), and Security Events (`AUTH_LOGIN_FAILED` / RBAC / optional Wazuh).
+- Built async `TelemetryEventBus` (`backend/core/event_bus.py`) and wired plugin test/toggle/security/event-bus endpoints into `/api/integrations/*`.
+- Created `docs/RIO_INTEGRATION_GUIDE.md` and `tests/test_phase3_connectors.py`.
+
 ## Phase 2 (Distributed RIO Node Agent & Protocol)
 - Upgraded `node_agent/rio_agent.py` to v2.1.0 with deterministic `machine_id`, disk I/O KB/s, physical/logical core split, network interfaces, Docker & app summaries, agent self-health, bounded offline JSONL buffer (`.rio_offline_buffer.jsonl`), duplicate `event_id` prevention, remote config updates, and `--diagnose`.
 - Added Windows/Linux install & uninstall scripts (`install_agent.ps1`, `uninstall_agent.ps1`, `install_agent.sh`, `uninstall_agent.sh`) and `docs/RIO_AGENT_GUIDE.md`.

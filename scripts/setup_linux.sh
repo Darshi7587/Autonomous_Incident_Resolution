@@ -10,5 +10,5 @@ if [ ! -f ".env" ] && [ -f ".env.example" ]; then
   echo "Created .env from .env.example"
 fi
 python3 scripts/validate_config.py
-echo "Setup complete. Launch backend: python3 -m uvicorn backend.main:app --host 0.0.0.0 --port 8000"
+echo "Setup complete. Launch backend: python3 -m uvicorn backend.main:app --host 0.0.0.0 --port 8888"
 echo "Launch frontend: npm --prefix frontend run dev"

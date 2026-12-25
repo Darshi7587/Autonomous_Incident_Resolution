@@ -6,13 +6,17 @@ services:
       context: .
       dockerfile: Dockerfile
     container_name: nexus-ai-core
+    profiles: ["standard", "full"]
     restart: unless-stopped
     ports:
-      - "8000:8000"
+      - "${RIO_PORT:-8888}:8888"
     environment:
       - ENVIRONMENT=production
+      - PORT=8888
+      - RUNNING_IN_DOCKER=true
       - PROMETHEUS_URL=http://nexus-prometheus:9090
       - LOKI_URL=http://nexus-loki:3100
+      - BLACKBOX_EXPORTER_URL=http://nexus-blackbox-exporter:9115
       - DOCKER_HOST=unix:///var/run/docker.sock
     volumes:
       - /var/run/docker.sock:/var/run/docker.sock:ro
@@ -26,6 +30,7 @@ services:
   prometheus:
     image: prom/prometheus:v2.51.0
     container_name: nexus-prometheus
+    profiles: ["lite", "standard", "full"]
     restart: unless-stopped
     ports:
       - "9090:9090"
@@ -36,12 +41,15 @@ services:
       - '--config.file=/etc/prometheus/prometheus.yml'
       - '--storage.tsdb.path=/prometheus'
       - '--web.enable-lifecycle'
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
     networks:
       - nexus-network
 
   loki:
     image: grafana/loki:2.9.5
     container_name: nexus-loki
+    profiles: ["lite", "standard", "full"]
     restart: unless-stopped
     ports:
       - "3100:3100"
@@ -52,9 +60,26 @@ services:
     networks:
       - nexus-network
 
+  blackbox-exporter:
+    image: prom/blackbox-exporter:v0.24.0
+    container_name: nexus-blackbox-exporter
+    profiles: ["full"]
+    restart: unless-stopped
+    ports:
+      - "9115:9115"
+    volumes:
+      - ./infrastructure/blackbox/blackbox.yml:/config/blackbox.yml:ro
+    command:
+      - '--config.file=/config/blackbox.yml'
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
+    networks:
+      - nexus-network
+
   demo-order-service:
     image: python:3.11-slim
     container_name: nexus-demo-order-service
+    profiles: ["full"]
     restart: unless-stopped
     ports:
       - "8081:8081"

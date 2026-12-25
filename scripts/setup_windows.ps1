@@ -11,5 +11,5 @@ if (-not (Test-Path ".env") -and (Test-Path ".env.example")) {
     Write-Host "Created .env from .env.example"
 }
 python scripts\validate_config.py
-Write-Host "Setup complete. Launch backend: python -m uvicorn backend.main:app --host 0.0.0.0 --port 8000"
+Write-Host "Setup complete. Launch backend: python -m uvicorn backend.main:app --host 0.0.0.0 --port 8888"
 Write-Host "Launch frontend: npm --prefix frontend run dev"

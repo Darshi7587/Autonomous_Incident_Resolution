@@ -47,8 +47,9 @@ yarn-error.log*
 # Database & Chroma storage
 *.sqlite3
 *.db
-data/chromadb/
-data/sqlite/
+*.db-wal
+*.db-shm
+data/
 chroma_db/
 
 # IDE & OS

@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-CONTROLLER="${1:-http://127.0.0.1:8000}"
+CONTROLLER="${1:-http://127.0.0.1:8888}"
 TOKEN="${2:-}"
 AGENT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 

@@ -102,14 +102,18 @@ def initialize_real_infrastructure():
             ]
             db.add_all(real_deps)
 
-        # 4. Register self health probe endpoint if none exist
-        if db.query(MonitoredEndpoint).count() == 0:
+        # 4. Register self health probe endpoint if none exist (and keep port synced on restart)
+        core_endpoint = db.query(MonitoredEndpoint).filter(MonitoredEndpoint.name == "NEXUS AI Core API").first()
+        expected_core_url = f"http://127.0.0.1:{settings.PORT}/health"
+        if not core_endpoint:
             db.add(MonitoredEndpoint(
                 name="NEXUS AI Core API",
-                url=f"http://127.0.0.1:{settings.PORT}/health",
+                url=expected_core_url,
                 target_type="HTTP",
                 is_healthy=True
             ))
+        elif core_endpoint.url.startswith("http://127.0.0.1:") and core_endpoint.url.endswith("/health"):
+            core_endpoint.url = expected_core_url
 
         # 5. Register active local database monitor target if none exist
         if db.query(DatabaseTarget).count() == 0:
@@ -138,6 +142,25 @@ async def lifespan(app: FastAPI):
     logger.info("Initializing NEXUS AI Operational Core...")
     init_db()
     initialize_real_infrastructure()
+
+    # Startup connectivity verification with retries for Prometheus & Loki (Docker/native DNS aware)
+    try:
+        from backend.integrations.prometheus.client import PrometheusClient
+        from backend.integrations.loki.client import LokiClient
+        prom = PrometheusClient()
+        loki = LokiClient()
+        prom_h = await prom.check_health(retries=2)
+        loki_h = await loki.check_health(retries=2)
+        logger.info(f"Startup Prometheus probe ({prom_h.get('resolved_url')}): {prom_h.get('status')} - {prom_h.get('diagnostic')}")
+        logger.info(f"Startup Loki probe ({loki_h.get('resolved_url')}): {loki_h.get('status')} - {loki_h.get('diagnostic')}")
+        if loki_h.get("connected"):
+            await loki.push_log(
+                f"RIO Core started on port {settings.PORT}",
+                labels={"job": "rio_backend", "service": "nexus-ai"}
+            )
+    except Exception as exc:
+        logger.warning(f"Startup observability verification warning: {exc}")
+
     await monitor_loop.start()
     yield
     await monitor_loop.stop()

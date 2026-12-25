@@ -13,7 +13,7 @@ export default function NetworkExplorer() {
   const [interfaces, setInterfaces] = useState([]);
   const [probes, setProbes] = useState([]);
   const [targetHost, setTargetHost] = useState('127.0.0.1');
-  const [targetPort, setTargetPort] = useState('8000');
+  const [targetPort, setTargetPort] = useState('8888');
   const [traceResult, setTraceResult] = useState(null);
   const [probing, setProbing] = useState(false);
   const [tracing, setTracing] = useState(false);

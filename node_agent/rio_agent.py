@@ -501,7 +501,7 @@ class RioNodeAgent:
 
 def main():
     parser = argparse.ArgumentParser(description="RIO Cross-Platform Distributed Node Agent")
-    parser.add_argument("--controller", default="http://127.0.0.1:8000", help="Central RIO Controller URL")
+    parser.add_argument("--controller", default="http://127.0.0.1:8888", help="Central RIO Controller URL")
     parser.add_argument("--token", default=None, help="Pre-issued X-Node-Token")
     parser.add_argument("--register", action="store_true", help="Register node with controller before starting")
     parser.add_argument("--username", default="admin", help="Controller admin/operator username for registration")

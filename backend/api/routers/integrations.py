@@ -41,6 +41,22 @@ def _ensure_integration_configs(db: Session):
     db.commit()
 
 
+def _map_status(raw_status: str, connected: bool, endpoint: str = "") -> str:
+    """Normalize internal integration health statuses into canonical operator labels."""
+    if not endpoint or endpoint.strip().lower() in ("", "not configured", "none"):
+        return "Not configured" if endpoint and endpoint.strip().lower() == "not configured" else "Configuration missing"
+    s = (raw_status or "").upper()
+    if s in ("CONNECTED", "DISCONNECTED", "DEGRADED", "AUTHENTICATION FAILED", "CONFIGURATION MISSING", "CHECKING", "NOT CONFIGURED"):
+        return raw_status
+    if s in ("UP", "READY", "ONLINE", "IN_PROCESS_TRACING", "HEALTHY"):
+        return "Connected"
+    if s in ("NOT_READY", "DEGRADED", "PARTIAL"):
+        return "Degraded"
+    if s in ("AUTH_FAILED", "UNAUTHORIZED", "FORBIDDEN"):
+        return "Authentication failed"
+    return "Connected" if connected else "Disconnected"
+
+
 @router.get("/status")
 async def get_integrations_status(db: Session = Depends(get_db)):
     """Execute concurrent live health probes with single-flight coalescing and bounded timeouts."""
@@ -73,18 +89,21 @@ async def get_integrations_status(db: Session = Depends(get_db)):
 
         async def _guarded(coro, fallback):
             try:
-                return await asyncio.wait_for(coro, timeout=2.2)
-            except Exception:
-                return fallback
+                return await asyncio.wait_for(coro, timeout=5.0)
+            except Exception as exc:
+                return {**fallback, "error": str(exc)}
+
+        prom_client = PrometheusClient(base_url=prom_url, timeout=4)
+        loki_client = LokiClient(base_url=loki_url, timeout=4)
 
         prom_health, loki_health, docker_ping, otel_health, bb_health, ollama_health, k8s_health = await asyncio.gather(
-            _guarded(PrometheusClient(base_url=_normalize_local_probe(prom_url), timeout=1.5).check_health(), {"connected": False, "status": "UNREACHABLE"}),
-            _guarded(LokiClient(base_url=_normalize_local_probe(loki_url), timeout=1.5).check_health(), {"connected": False, "status": "UNREACHABLE"}),
+            _guarded(prom_client.check_health(retries=1), {"connected": False, "status": "Disconnected", "diagnostic": "Prometheus health probe timed out."}),
+            _guarded(loki_client.check_health(retries=1), {"connected": False, "status": "Disconnected", "diagnostic": "Loki health probe timed out."}),
             _guarded(_INTEGRATIONS_DOCKER_CLIENT.ping(), False),
-            _guarded(OpenTelemetryClient(endpoint=_normalize_local_probe(otel_url)).check_health(), {"connected": True, "status": "IN_PROCESS_TRACING"}),
-            _guarded(BlackboxProber(exporter_url=_normalize_local_probe(bb_url)).check_exporter_health(), {"connected": False, "status": "STANDBY"}),
-            _guarded(llm_client.check_ollama_health(), {"connected": False, "status": "STANDBY", "models": []}),
-            _guarded(asyncio.to_thread(KubernetesClient(api_server=None if k8s_url == "Not configured" else k8s_url).check_health), {"connected": False, "status": "DISCONNECTED"})
+            _guarded(OpenTelemetryClient(endpoint=_normalize_local_probe(otel_url)).check_health(), {"connected": True, "status": "Connected"}),
+            _guarded(BlackboxProber(exporter_url=_normalize_local_probe(bb_url)).check_exporter_health(), {"connected": False, "status": "Disconnected"}),
+            _guarded(llm_client.check_ollama_health(), {"connected": False, "status": "Disconnected", "models": []}),
+            _guarded(asyncio.to_thread(KubernetesClient(api_server=None if k8s_url == "Not configured" else k8s_url).check_health), {"connected": False, "status": "Not configured"})
         )
 
         items = [
@@ -93,26 +112,37 @@ async def get_integrations_status(db: Session = Depends(get_db)):
                 "name": "Prometheus Monitoring Server",
                 "type": "METRICS",
                 "endpoint": prom_url,
+                "resolved_endpoint": prom_health.get("resolved_url", prom_client.base_url),
                 "connected": prom_health.get("connected", False),
-                "status": prom_health.get("status", "UNREACHABLE"),
-                "description": "Scrapes PromQL metrics from Node Exporter, cAdvisor, and services."
+                "status": _map_status(prom_health.get("status", ""), prom_health.get("connected", False), prom_url),
+                "targets_total": prom_health.get("targets_total", 0),
+                "targets_up": prom_health.get("targets_up", 0),
+                "targets_down": prom_health.get("targets_down", 0),
+                "config_loaded": prom_health.get("config_loaded", False),
+                "targets": prom_health.get("targets", []),
+                "diagnostic": prom_health.get("diagnostic") or prom_health.get("error", ""),
+                "description": "Scrapes PromQL metrics from Node Exporter, cAdvisor, Blackbox, and RIO Backend."
             },
             {
                 "id": "loki",
                 "name": "Grafana Loki Log Store",
                 "type": "LOGS",
                 "endpoint": loki_url,
+                "resolved_endpoint": loki_health.get("resolved_url", loki_client.base_url),
                 "connected": loki_health.get("connected", False),
-                "status": loki_health.get("status", "UNREACHABLE"),
-                "description": "Centralized LogQL stream indexing for containers and applications."
+                "status": _map_status(loki_health.get("status", ""), loki_health.get("connected", False), loki_url),
+                "labels": loki_health.get("labels", []),
+                "diagnostic": loki_health.get("diagnostic") or loki_health.get("error", ""),
+                "description": "Centralized HTTP Push & LogQL stream indexing for containers and applications."
             },
             {
                 "id": "docker",
                 "name": "Docker Engine Daemon",
                 "type": "CONTAINER_RUNTIME",
                 "endpoint": configs["docker"].endpoint_url,
-                "connected": docker_ping,
-                "status": "ONLINE" if docker_ping else "OFFLINE",
+                "connected": bool(docker_ping),
+                "status": "Connected" if docker_ping else "Disconnected",
+                "diagnostic": "Docker Engine socket reachable." if docker_ping else "Docker Engine unreachable; ensure Docker Desktop / daemon is running.",
                 "description": "Real-time container discovery, stats, logs, and controlled restarts."
             },
             {
@@ -121,7 +151,8 @@ async def get_integrations_status(db: Session = Depends(get_db)):
                 "type": "TRACES",
                 "endpoint": otel_url,
                 "connected": otel_health.get("connected", True),
-                "status": otel_health.get("status", "IN_PROCESS_TRACING"),
+                "status": _map_status(otel_health.get("status", ""), otel_health.get("connected", True), otel_url),
+                "diagnostic": otel_health.get("diagnostic", "In-process W3C TraceContext middleware active."),
                 "description": "Distributed W3C TraceContext spans and request latency tracking."
             },
             {
@@ -130,7 +161,8 @@ async def get_integrations_status(db: Session = Depends(get_db)):
                 "type": "SYNTHETICS",
                 "endpoint": bb_url,
                 "connected": bb_health.get("connected", False),
-                "status": bb_health.get("status", "STANDBY"),
+                "status": _map_status(bb_health.get("status", ""), bb_health.get("connected", False), bb_url),
+                "diagnostic": bb_health.get("error", "Native Python HTTP/TLS/DNS prober active; external Blackbox Exporter optional."),
                 "description": "HTTP availability, DNS resolution, and SSL certificate expiration probes."
             },
             {
@@ -139,7 +171,8 @@ async def get_integrations_status(db: Session = Depends(get_db)):
                 "type": "ORCHESTRATOR",
                 "endpoint": k8s_url,
                 "connected": k8s_health.get("connected", False),
-                "status": k8s_health.get("status", "DISCONNECTED"),
+                "status": _map_status(k8s_health.get("status", ""), k8s_health.get("connected", False), k8s_url),
+                "diagnostic": k8s_health.get("error", "Configure kubeconfig or API endpoint when monitoring Kubernetes."),
                 "description": "Pod health, crash-loop detection, and node resource pressure checks."
             },
             {
@@ -148,8 +181,9 @@ async def get_integrations_status(db: Session = Depends(get_db)):
                 "type": "LOCAL_LLM",
                 "endpoint": ollama_url,
                 "connected": ollama_health.get("connected", False),
-                "status": ollama_health.get("status", "STANDBY"),
+                "status": _map_status(ollama_health.get("status", ""), ollama_health.get("connected", False), ollama_url),
                 "models": ollama_health.get("models", []),
+                "diagnostic": ollama_health.get("error", f"{len(ollama_health.get('models', []))} local Ollama model(s) loaded." if ollama_health.get("connected") else "Start Ollama locally for LLM RCA; deterministic fallback stays active."),
                 "description": f"Local LLM RCA reasoning ({len(ollama_health.get('models', []))} model(s) loaded)."
             }
         ]
@@ -255,3 +289,31 @@ def get_recent_bus_events(topic: str = None, limit: int = 40):
     """Inspect recent normalized messages processed by TelemetryEventBus."""
     from backend.core.event_bus import event_bus
     return {"events": event_bus.recent_events(topic=topic, limit=limit)}
+
+
+@router.get("/prometheus/targets")
+async def get_prometheus_targets(db: Session = Depends(get_db)):
+    """Return live Prometheus config status, scrape targets, and active 'up' metrics."""
+    _ensure_integration_configs(db)
+    cfg = db.query(IntegrationConfig).filter(IntegrationConfig.name == "prometheus").first()
+    prom = PrometheusClient(base_url=cfg.endpoint_url if cfg else settings.PROMETHEUS_URL, timeout=4)
+    return await prom.check_health(retries=1)
+
+
+@router.post("/loki/verify-ingestion")
+async def verify_loki_ingestion(db: Session = Depends(get_db)):
+    """Push a real timestamped test log to Loki and query it back via LogQL."""
+    _ensure_integration_configs(db)
+    cfg = db.query(IntegrationConfig).filter(IntegrationConfig.name == "loki").first()
+    loki = LokiClient(base_url=cfg.endpoint_url if cfg else settings.LOKI_URL, timeout=5)
+    return await loki.verify_log_ingestion()
+
+
+@router.get("/loki/logs")
+async def query_loki_logs(query: str = '{job=~".+"}', limit: int = 50, db: Session = Depends(get_db)):
+    """Query recent real logs from Grafana Loki."""
+    _ensure_integration_configs(db)
+    cfg = db.query(IntegrationConfig).filter(IntegrationConfig.name == "loki").first()
+    loki = LokiClient(base_url=cfg.endpoint_url if cfg else settings.LOKI_URL, timeout=5)
+    logs = await loki.query_range(query=query, limit=limit)
+    return {"resolved_url": loki.base_url, "count": len(logs), "logs": logs}

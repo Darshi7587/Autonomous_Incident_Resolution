@@ -1,5 +1,5 @@
 param(
-    [string]$Controller = "http://127.0.0.1:8000",
+    [string]$Controller = "http://127.0.0.1:8888",
     [string]$Token = "",
     [int]$Interval = 10
 )

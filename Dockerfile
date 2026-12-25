@@ -12,7 +12,8 @@ WORKDIR /app
 
 ENV PYTHONUNBUFFERED=1 \
     ENVIRONMENT=production \
-    PORT=8000
+    RUNNING_IN_DOCKER=true \
+    PORT=8888
 
 RUN apt-get update && apt-get install -y --no-install-recommends \
     curl \
@@ -25,6 +26,6 @@ COPY backend/ ./backend/
 COPY infrastructure/ ./infrastructure/
 COPY --from=frontend-builder /app/frontend/dist ./frontend/dist
 
-EXPOSE 8000
+EXPOSE 8888
 
-CMD ["uvicorn", "backend.main:app", "--host", "0.0.0.0", "--port", "8000"]
+CMD ["sh", "-c", "uvicorn backend.main:app --host 0.0.0.0 --port ${PORT:-8888}"]

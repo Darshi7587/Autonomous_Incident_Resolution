@@ -1,5 +1,6 @@
 @echo off
 echo ===================================================
-echo [NEXUS AI] Launching Autonomous Operations Backend...
+echo [RIO / NEXUS AI] Launching Autonomous Operations Backend (Port 8888)...
 echo ===================================================
-python -m uvicorn backend.main:app --host 0.0.0.0 --port 8000 --reload
+python scripts\check_ports.py --port 8888
+python -m uvicorn backend.main:app --host 0.0.0.0 --port 8888 --reload

@@ -50,7 +50,8 @@ class ValidationRecoveryAgent:
             post_metrics["container_stats"] = container_stats
 
         # Probe local API health endpoint
-        probe_res = await self.prober.probe_http("http://127.0.0.1:8000/health", timeout=3.0)
+        from backend.core.config import settings
+        probe_res = await self.prober.probe_http(f"http://127.0.0.1:{settings.PORT}/health", timeout=3.0)
         post_metrics["endpoint_probe"] = probe_res
 
         # Evaluate statistically against dynamic baseline if available, plus pre-vs-post improvement

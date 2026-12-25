@@ -12,7 +12,7 @@
 | Plugin Collectors (Web Runtimes, Cloud Optional, Security Events, EventBus) | **Fully Implemented & Tested (Phase 3–4)** | Modular `CollectorRegistry` with enable/disable/test endpoints, `TelemetryEventBus`, `AUTH_LOGIN_FAILED` security tracking |
 | Docker & Kubernetes Intelligence | **Implemented (Env-Dependent)** | Graceful `OFFLINE` / `DISCONNECTED` when Docker Desktop VM or cluster unavailable |
 | Prometheus, Loki, Blackbox, Ollama Integrations | **Implemented (Optional Local Stack)** | Real HTTP probes; Blackbox distinguishes `TLS_CERT_VERIFICATION_FAILED`; Ollama falls back deterministically |
-| Predictive Intelligence & `RIO-MAP` | **Partially Implemented (Upgrading in Phase 5)** | Dynamic IQR/MAD, CUSUM, Isolation Forest exist; adding LOF, EWMA, disk/memory exhaustion forecasting & calibrated `RIO-MAP` |
+| Predictive Intelligence & `RIO-MAP` | **Fully Implemented & Tested (Phase 5)** | 5-layer `RIOMAPEngine` (`IQR/MAD` + `EWMA` + `CUSUM` + `IsolationForest` + `LOF` + temporal exhaustion forecast) + `/api/analytics/rio-map` |
 | Causal Dependency RCA & LangGraph Multi-Agent Core | **Implemented & Tested (Expanding in Phases 6–7)** | NetworkX root-cause ranker + 13 LangGraph agents tested in `test_phase8_9_ml_rca.py` and `test_e2e_pipeline.py` |
 | Autonomous Self-Healing & Compensating Rollback | **Implemented & Tested (Expanding in Phase 8)** | Strict allowlist + human approval + `compensating_rollback()`, `test_phase10_remediation_rollback.py` |
 | Infrastructure Digital Twin & Pre-Remediation What-If | **Partial (`ServiceDependencyMap` UI) → Building in Phase 9** | Dedicated Digital Twin failure propagation & what-if simulator planned in Phase 9 |

@@ -116,3 +116,22 @@ def get_analytics(db: Session = Depends(get_db)):
         "recurring_resources": recurring_resources,
         "agent_performance": agent_performance
     }
+
+
+@router.get("/rio-map")
+async def get_rio_map_predictions():
+    """Return live 5-layer RIO-MAP Multivariate Adaptive Prediction output for the active host."""
+    import socket
+    from backend.monitoring.collector import telemetry_collector
+    from backend.detection.rio_map import rio_map_engine
+
+    history = telemetry_collector.get_history(limit=20)
+    if not history:
+        snap = await telemetry_collector.collect_snapshot()
+        history = [snap]
+    else:
+        snap = history[-1]
+
+    host_name = socket.gethostname()
+    prediction = rio_map_engine.evaluate_snapshot(host_name, snap)
+    return {"prediction": prediction, "samples_in_window": len(history)}

@@ -1,5 +1,9 @@
 # RIO Changelog
 
+## Phase 5 (RIO-MAP Predictive Intelligence Engine)
+- Implemented 5-layer `RIOMAPEngine` (`backend/detection/rio_map.py`) combining IQR/MAD, EWMA, CUSUM, `IsolationForest`, `LocalOutlierFactor(novelty=True)`, linear temporal exhaustion prediction, and composite risk calibration.
+- Exposed `GET /api/analytics/rio-map`, authored `docs/RIO_PREDICTIVE_MODEL_DESIGN.md`, and verified via `tests/test_phase5_riomap.py`.
+
 ## Phases 3–4 (Universal Plugin Connectors & Telemetry Event Bus)
 - Built modular `CollectorPlugin` registry (`backend/integrations/connectors.py`) covering OS Host, Docker, Kubernetes, Web/App Runtimes, Databases (added MSSQL), Optional Cloud (AWS/Azure/GCP), and Security Events (`AUTH_LOGIN_FAILED` / RBAC / optional Wazuh).
 - Built async `TelemetryEventBus` (`backend/core/event_bus.py`) and wired plugin test/toggle/security/event-bus endpoints into `/api/integrations/*`.

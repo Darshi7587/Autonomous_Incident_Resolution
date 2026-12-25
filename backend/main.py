@@ -34,7 +34,8 @@ from backend.api.routers import (
     applications,
     databases,
     network,
-    chaos
+    chaos,
+    observability
 )
 
 logging.basicConfig(
@@ -205,6 +206,7 @@ app.include_router(applications.router, prefix="/api")
 app.include_router(databases.router, prefix="/api")
 app.include_router(network.router, prefix="/api")
 app.include_router(chaos.router, prefix="/api")
+app.include_router(observability.router, prefix="/api")
 
 
 @app.websocket("/ws/events")

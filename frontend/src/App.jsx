@@ -18,6 +18,9 @@ import ApplicationExplorer from './pages/ApplicationExplorer';
 import DatabaseExplorer from './pages/DatabaseExplorer';
 import NetworkExplorer from './pages/NetworkExplorer';
 import ChaosLab from './pages/ChaosLab';
+import ServiceIntelligence from './pages/ServiceIntelligence';
+import PredictiveIntelligence from './pages/PredictiveIntelligence';
+import ObservabilityExplorer from './pages/ObservabilityExplorer';
 
 export default function App() {
   return (
@@ -26,6 +29,10 @@ export default function App() {
         <Routes>
           <Route element={<MainLayout />}>
             <Route path="/" element={<CommandCenter />} />
+            <Route path="/topology" element={<ServiceDependencyMap />} />
+            <Route path="/service-intelligence" element={<ServiceIntelligence />} />
+            <Route path="/predictive" element={<PredictiveIntelligence />} />
+            <Route path="/observability" element={<ObservabilityExplorer />} />
             <Route path="/infrastructure" element={<LiveInfrastructure />} />
             <Route path="/applications" element={<ApplicationExplorer />} />
             <Route path="/databases" element={<DatabaseExplorer />} />
@@ -33,7 +40,6 @@ export default function App() {
             <Route path="/incidents" element={<IncidentManagement />} />
             <Route path="/intelligence" element={<IncidentIntelligence />} />
             <Route path="/agents" element={<AgentControlCenter />} />
-            <Route path="/topology" element={<ServiceDependencyMap />} />
             <Route path="/remediation" element={<AutonomousRemediation />} />
             <Route path="/knowledge" element={<KnowledgeIntelligence />} />
             <Route path="/analytics" element={<AnalyticsDashboard />} />

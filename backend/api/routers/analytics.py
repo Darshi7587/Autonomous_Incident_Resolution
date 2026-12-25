@@ -123,13 +123,14 @@ def get_analytics(db: Session = Depends(get_db)):
 
 
 @router.get("/rio-map")
-async def get_rio_map_predictions():
-    """Return live 5-layer RIO-MAP Multivariate Adaptive Prediction output for the active host."""
+async def get_rio_map_predictions(db: Session = Depends(get_db)):
+    """Return live 5-layer RIO-MAP Multivariate Adaptive Prediction output + detailed anomaly narratives."""
     import socket
     from backend.monitoring.collector import telemetry_collector
+    from backend.monitoring.log_buffer import real_log_buffer
     from backend.detection.rio_map import rio_map_engine
 
-    history = telemetry_collector.get_history(limit=20)
+    history = telemetry_collector.get_history(limit=25)
     if not history:
         snap = await telemetry_collector.collect_snapshot()
         history = [snap]
@@ -138,7 +139,33 @@ async def get_rio_map_predictions():
 
     host_name = socket.gethostname()
     prediction = rio_map_engine.evaluate_snapshot(host_name, snap)
-    return {"prediction": prediction, "samples_in_window": len(history)}
+
+    # Build structured, evidence-backed anomaly narratives from recent real Alert rows
+    recent_alerts = db.query(Alert).order_by(Alert.timestamp.desc()).limit(10).all()
+    recent_errs = [l for l in real_log_buffer.get_recent(limit=20) if l.get("level") in ("ERROR", "WARNING", "CRITICAL")][:3]
+    anomalies_detailed = []
+    for al in recent_alerts:
+        anomalies_detailed.append({
+            "id": al.id,
+            "what_changed": f"{al.metric_name} observed at {al.current_value} (baseline: {al.baseline_value if al.baseline_value is not None else 'learning window'})",
+            "where": host_name,
+            "started_at": al.timestamp.isoformat() if al.timestamp else None,
+            "historical_baseline": al.baseline_value,
+            "observed_value": al.current_value,
+            "supporting_metrics": {"metric": al.metric_name, "anomaly_score": al.anomaly_score, "source": al.source},
+            "related_logs": [e.get("line") for e in recent_errs[:2]],
+            "affected_components": [host_name],
+            "severity": al.severity,
+            "confidence": round(min(0.99, float(al.anomaly_score or 0.65)), 2),
+            "recommended_investigation": f"Inspect {al.metric_name} trend in Observability Explorer and correlate with recent deployments or process spikes."
+        })
+
+    return {
+        "prediction": prediction,
+        "samples_in_window": len(history),
+        "insufficient_history": len(history) < 10,
+        "anomalies_detailed": anomalies_detailed
+    }
 
 
 @router.get("/business-intelligence")

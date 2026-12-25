@@ -239,6 +239,43 @@ export default function IncidentIntelligence() {
         </div>
       </div>
 
+      {/* Signature 11-Stage Evidence-Driven Autonomous Recovery Loop */}
+      {(incident.recovery_loop_stages || []).length > 0 && (
+        <div className="nexus-card p-5 space-y-3">
+          <div className="flex items-center justify-between">
+            <h2 className="text-xs font-bold uppercase tracking-wider text-cyan-300">
+              Evidence-Driven Autonomous Recovery Loop (Traceable Stage Progression)
+            </h2>
+            <span className="text-[11px] font-mono text-slate-400">
+              {incident.recovery_loop_stages.filter((s) => s.status === 'COMPLETED').length}/{incident.recovery_loop_stages.length} stages completed
+            </span>
+          </div>
+          <div className="grid grid-cols-2 md:grid-cols-4 lg:grid-cols-6 gap-2 text-[11px] font-mono">
+            {incident.recovery_loop_stages.map((st) => (
+              <div
+                key={st.stage}
+                className={`p-2.5 rounded-lg border ${
+                  st.status === 'COMPLETED'
+                    ? 'bg-emerald-950/20 border-emerald-700/40 text-emerald-200'
+                    : st.status === 'AWAITING_APPROVAL'
+                      ? 'bg-amber-950/20 border-amber-700/40 text-amber-200'
+                      : st.status === 'FAILED'
+                        ? 'bg-rose-950/20 border-rose-700/40 text-rose-200'
+                        : 'bg-slate-900/50 border-slate-800 text-slate-400'
+                }`}
+              >
+                <div className="flex items-center justify-between text-[10px]">
+                  <span>#{st.stage}</span>
+                  <span className="font-bold">{st.status}</span>
+                </div>
+                <div className="font-semibold mt-1 text-slate-100">{st.name}</div>
+                <div className="text-[10px] text-slate-400 mt-0.5 line-clamp-2">{st.detail}</div>
+              </div>
+            ))}
+          </div>
+        </div>
+      )}
+
       {/* Main Split Grid */}
       <div className="grid grid-cols-1 lg:grid-cols-3 gap-6">
         <div className="lg:col-span-2 space-y-6">

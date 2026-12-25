@@ -52,6 +52,7 @@ export const nexusApi = {
 
   // Service Topology & Digital Twin
   getTopology: () => api.get('/topology/'),
+  inspectTopologyNode: (nodeName) => api.get(`/topology/node/${encodeURIComponent(nodeName)}`),
   simulateDigitalTwinFailure: (nodeName) => api.get(`/topology/simulate-failure/${encodeURIComponent(nodeName)}`),
   discoverDynamicTopology: () => api.post('/topology/discover-dynamic'),
   addDependency: (upstream_service, downstream_service, dependency_type = 'HTTP_API', is_critical = true) =>
@@ -144,6 +145,12 @@ export const nexusApi = {
   getPrometheusTargets: () => api.get('/integrations/prometheus/targets'),
   verifyLokiIngestion: () => api.post('/integrations/loki/verify-ingestion'),
   queryLokiLogs: (query = '{job=~".+"}', limit = 40) => api.get('/integrations/loki/logs', { params: { query, limit } }),
+
+  // Unified Observability Explorer
+  getObservabilitySummary: () => api.get('/observability/summary'),
+  runPromqlQuery: (promql = 'up') => api.get('/observability/prometheus/query', { params: { promql } }),
+  getObservabilityTraces: (service = '', limit = 40) => api.get('/observability/traces', { params: { ...(service ? { service } : {}), limit } }),
+  searchObservabilityLogs: (query = '{job=~".+"}', limit = 60) => api.get('/observability/logs', { params: { query, limit } }),
 };
 
 // WebSocket Service with Auto-Reconnect

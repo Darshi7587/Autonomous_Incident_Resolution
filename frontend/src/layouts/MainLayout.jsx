@@ -9,38 +9,55 @@ import {
   Network,
   ShieldCheck,
   BookOpen,
-  BarChart3,
   FileText,
   Layers,
   Radio,
-  AppWindow,
-  Database,
-  Wifi,
   Flame,
   CheckCircle2,
   AlertTriangle,
   LogIn,
   LogOut,
-  Lock
+  Lock,
+  BrainCircuit,
+  Activity
 } from 'lucide-react';
 import { useApp } from '../context/AppContext';
 
-const NAV_ITEMS = [
-  { path: '/', label: 'Command Center', icon: LayoutDashboard },
-  { path: '/infrastructure', label: 'Live Infrastructure', icon: Server },
-  { path: '/applications', label: 'Application Explorer', icon: AppWindow },
-  { path: '/databases', label: 'Database Explorer', icon: Database },
-  { path: '/network', label: 'Network Explorer', icon: Wifi },
-  { path: '/incidents', label: 'Incident Management', icon: AlertOctagon },
-  { path: '/intelligence', label: 'Incident Intelligence', icon: Cpu },
-  { path: '/agents', label: 'AI Agent Control', icon: Bot },
-  { path: '/topology', label: 'Service Dependency', icon: Network },
-  { path: '/remediation', label: 'Remediation & Approval', icon: ShieldCheck },
-  { path: '/knowledge', label: 'Knowledge & RAG', icon: BookOpen },
-  { path: '/analytics', label: 'AIOps Analytics', icon: BarChart3 },
-  { path: '/chaos', label: 'Chaos & Research Lab', icon: Flame },
-  { path: '/audit', label: 'Audit Trail', icon: FileText },
-  { path: '/integrations', label: 'Integrations', icon: Layers },
+const NAV_SECTIONS = [
+  {
+    title: 'Operations Core',
+    items: [
+      { path: '/', label: 'Command Center', icon: LayoutDashboard },
+      { path: '/topology', label: 'Infrastructure Twin', icon: Network },
+      { path: '/service-intelligence', label: 'Service Intelligence', icon: Layers },
+      { path: '/predictive', label: 'Predictive Intelligence', icon: BrainCircuit }
+    ]
+  },
+  {
+    title: 'Incident & Recovery',
+    items: [
+      { path: '/incidents', label: 'Incident Operations', icon: AlertOctagon },
+      { path: '/intelligence', label: 'Recovery Loop & RCA', icon: Cpu },
+      { path: '/remediation', label: 'Autonomous Recovery', icon: ShieldCheck },
+      { path: '/agents', label: 'Multi-Agent Graph', icon: Bot }
+    ]
+  },
+  {
+    title: 'Observability & Fleet',
+    items: [
+      { path: '/observability', label: 'Observability Explorer', icon: Activity },
+      { path: '/infrastructure', label: 'Infrastructure Discovery', icon: Server },
+      { path: '/knowledge', label: 'Knowledge & Learning', icon: BookOpen },
+      { path: '/chaos', label: 'Failure Lab (Demo)', icon: Flame }
+    ]
+  },
+  {
+    title: 'Administration',
+    items: [
+      { path: '/audit', label: 'Audit Trail', icon: FileText },
+      { path: '/integrations', label: 'Admin & Integrations', icon: Lock }
+    ]
+  }
 ];
 
 export default function MainLayout() {
@@ -104,27 +121,34 @@ export default function MainLayout() {
           </div>
         </div>
 
-        <nav className="flex-1 overflow-y-auto py-4 px-3 space-y-1">
-          {NAV_ITEMS.map((item) => {
-            const Icon = item.icon;
-            return (
-              <NavLink
-                key={item.path}
-                to={item.path}
-                end={item.path === '/'}
-                className={({ isActive }) =>
-                  `flex items-center gap-3 px-3.5 py-2.5 rounded-lg text-sm font-medium transition-all duration-150 ${
-                    isActive
-                      ? 'bg-blue-600/15 text-blue-400 border border-blue-500/30 shadow-sm shadow-blue-500/10'
-                      : 'text-slate-400 hover:text-slate-200 hover:bg-slate-800/50'
-                  }`
-                }
-              >
-                <Icon className="w-4 h-4 flex-shrink-0" />
-                <span className="truncate">{item.label}</span>
-              </NavLink>
-            );
-          })}
+        <nav className="flex-1 overflow-y-auto py-3 px-3 space-y-4">
+          {NAV_SECTIONS.map((sec) => (
+            <div key={sec.title} className="space-y-1">
+              <div className="px-3 text-[10px] font-mono uppercase tracking-widest text-slate-500">
+                {sec.title}
+              </div>
+              {sec.items.map((item) => {
+                const Icon = item.icon;
+                return (
+                  <NavLink
+                    key={item.path}
+                    to={item.path}
+                    end={item.path === '/'}
+                    className={({ isActive }) =>
+                      `flex items-center gap-3 px-3 py-2 rounded-lg text-xs font-medium transition-all duration-150 ${
+                        isActive
+                          ? 'bg-blue-600/15 text-blue-400 border border-blue-500/30 shadow-sm shadow-blue-500/10'
+                          : 'text-slate-400 hover:text-slate-200 hover:bg-slate-800/50'
+                      }`
+                    }
+                  >
+                    <Icon className="w-4 h-4 flex-shrink-0" />
+                    <span className="truncate">{item.label}</span>
+                  </NavLink>
+                );
+              })}
+            </div>
+          ))}
         </nav>
 
         <div className="p-4 border-t border-slate-800/80 bg-slate-900/40">
@@ -142,7 +166,7 @@ export default function MainLayout() {
             </span>
           </div>
           <div className="text-[11px] text-slate-500 font-mono truncate">
-            LangGraph Core: 13 Agents
+            RIO Engine: 19 Stages Active
           </div>
         </div>
       </aside>

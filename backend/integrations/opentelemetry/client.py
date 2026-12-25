@@ -22,17 +22,21 @@ class OpenTelemetryClient:
         async with httpx.AsyncClient(timeout=1.5) as client:
             try:
                 response = await client.get(self.endpoint)
+                reachable = response.status_code < 500
                 return {
-                    "connected": response.status_code < 500,
+                    "connected": reachable,
                     "url": self.endpoint,
-                    "status": "UP" if response.status_code < 500 else "DEGRADED"
+                    "status": "Connected" if reachable else "Degraded",
+                    "in_process_tracing": True,
+                    "diagnostic": f"External OTel Collector HTTP {response.status_code}; W3C TraceContext middleware active."
                 }
             except Exception as e:
                 return {
-                    "connected": True,
+                    "connected": False,
                     "url": self.endpoint,
-                    "status": "IN_PROCESS_TRACING",
-                    "note": f"External OTel collector unreachable ({repr(e)}); in-process W3C tracing active."
+                    "status": "Disconnected",
+                    "in_process_tracing": True,
+                    "diagnostic": f"External OTel Collector offline ({e.__class__.__name__}); in-process TraceContext middleware captures backend HTTP spans."
                 }
 
     async def get_traces_for_service(self, service_name: str, limit: int = 20) -> List[Dict[str, Any]]:

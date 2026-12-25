@@ -151,3 +151,71 @@ def discover_dynamic_dependencies(db: Session = Depends(get_db)):
             added += 1
     db.commit()
     return {"status": "SYNCED", "new_edges_added": added}
+
+
+@router.get("/node/{node_name}")
+def inspect_topology_node(node_name: str, db: Session = Depends(get_db)):
+    """Deep Digital Twin inspector for a selected host, service, database, container, or endpoint."""
+    from backend.database.models import DatabaseTarget, MonitoredEndpoint
+    from backend.monitoring.process_monitor import process_monitor
+
+    node = db.query(InfrastructureNode).filter(InfrastructureNode.name == node_name).first()
+    deps = db.query(ServiceDependency).all()
+    upstream_callers = [
+        {"service": d.upstream_service, "type": d.dependency_type, "critical": d.is_critical}
+        for d in deps if d.downstream_service == node_name
+    ]
+    downstream_deps = [
+        {"service": d.downstream_service, "type": d.dependency_type, "critical": d.is_critical}
+        for d in deps if d.upstream_service == node_name
+    ]
+
+    all_incidents = db.query(Incident).order_by(Incident.detection_time.desc()).limit(40).all()
+    related_incidents = [
+        {
+            "id": inc.id,
+            "title": inc.title,
+            "severity": inc.severity,
+            "status": inc.status,
+            "detection_time": inc.detection_time.isoformat() if inc.detection_time else None
+        }
+        for inc in all_incidents
+        if node_name in (inc.affected_resources or []) or node_name.lower() in (inc.title or "").lower()
+    ][:8]
+
+    db_target = db.query(DatabaseTarget).filter(DatabaseTarget.name == node_name).first()
+    endpoint = db.query(MonitoredEndpoint).filter(MonitoredEndpoint.name == node_name).first()
+    top_apps = process_monitor.get_processes(node_name=node_name, sort_by="memory_mb", limit=8)
+
+    history = telemetry_collector.get_history(limit=1)
+    latest_snap = history[0] if history else {}
+
+    return {
+        "name": node_name,
+        "node_type": node.node_type if node else ("database" if db_target else "service"),
+        "status": node.status if node else (db_target.status if db_target else "ONLINE"),
+        "ip_address": node.ip_address if node else "127.0.0.1",
+        "os_platform": node.os_platform if node else None,
+        "host_group": node.host_group if node else "default",
+        "labels": (node.labels_json or {}) if node else {},
+        "last_seen": node.last_seen.isoformat() if (node and node.last_seen) else None,
+        "metadata": (node.metadata_json or {}) if node else {},
+        "live_metrics": latest_snap if (node and node.node_type == "host") else None,
+        "upstream_callers": upstream_callers,
+        "downstream_dependencies": downstream_deps,
+        "related_incidents": related_incidents,
+        "top_processes": top_apps,
+        "database_health": {
+            "db_type": db_target.db_type,
+            "status": db_target.status,
+            "latency_ms": db_target.latency_ms,
+            "storage_mb": db_target.storage_mb
+        } if db_target else None,
+        "endpoint_health": {
+            "url": endpoint.url,
+            "is_healthy": endpoint.is_healthy,
+            "status_code": endpoint.last_status_code,
+            "latency_ms": endpoint.last_latency_ms,
+            "error": endpoint.error_message
+        } if endpoint else None
+    }

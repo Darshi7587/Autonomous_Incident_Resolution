@@ -194,12 +194,28 @@ async def get_incident(incident_id: str, db: Session = Depends(get_db)):
                 "agent_name": ar.agent_name,
                 "status": ar.status,
                 "current_task": ar.current_task,
+                "input_summary": ar.input_summary,
                 "output_summary": ar.output_summary,
                 "tool_calls": ar.tool_calls_json,
                 "duration_ms": ar.duration_ms,
-                "started_at": ar.started_at.isoformat() if ar.started_at else None
+                "error_message": ar.error_message,
+                "started_at": ar.started_at.isoformat() if ar.started_at else None,
+                "completed_at": ar.completed_at.isoformat() if ar.completed_at else None
             }
             for ar in agent_runs
+        ],
+        "recovery_loop_stages": [
+            {"stage": 1, "name": "Real Telemetry", "status": "COMPLETED", "detail": f"{len(telemetry_collector.get_history(limit=30))} live telemetry sample(s) captured"},
+            {"stage": 2, "name": "Anomaly Detection", "status": "COMPLETED" if alerts else "PENDING", "detail": f"{len(alerts)} statistical/ML alert(s) bound"},
+            {"stage": 3, "name": "Incident Correlation", "status": "COMPLETED" if any(a.agent_id == 'agent-5' for a in agent_runs) else "PENDING", "detail": "Grouped alerts into incident record"},
+            {"stage": 4, "name": "Dependency Analysis", "status": "COMPLETED" if any(a.agent_id == 'agent-8' for a in agent_runs) else "PENDING", "detail": f"Blast radius across {len(incident.affected_resources or [])} resource(s)"},
+            {"stage": 5, "name": "Multi-Agent Investigation", "status": "COMPLETED" if agent_runs else "PENDING", "detail": f"{len(agent_runs)} specialist agent run(s)"},
+            {"stage": 6, "name": "Evidence-Based RCA", "status": "COMPLETED" if rca else "PENDING", "detail": f"Confidence {round((rca.confidence_score or 0)*100)}%" if rca else "Awaiting RCA synthesis"},
+            {"stage": 7, "name": "Risk Assessment", "status": "COMPLETED" if plan else "PENDING", "detail": f"{plan.risk_level} risk gate ({approvals[0].status if approvals else 'N/A'})" if plan else "Pending"},
+            {"stage": 8, "name": "Remediation", "status": "COMPLETED" if executions else ("AWAITING_APPROVAL" if plan and plan.status == "PENDING" else "PENDING"), "detail": f"Action '{plan.action_name}' on {plan.target_resource}" if plan else "No plan yet"},
+            {"stage": 9, "name": "Independent Verification", "status": "COMPLETED" if incident.status == "RESOLVED" else ("FAILED" if incident.status == "ROLLED_BACK" else "PENDING"), "detail": "Verified telemetry recovery" if incident.status == "RESOLVED" else "Pending independent check"},
+            {"stage": 10, "name": "Recovery / Rollback", "status": "COMPLETED" if incident.status in ("RESOLVED", "ROLLED_BACK") else "PENDING", "detail": incident.status},
+            {"stage": 11, "name": "Historical Learning", "status": "COMPLETED" if any(a.agent_id == 'agent-18' for a in agent_runs) else "PENDING", "detail": "Indexed outcome to ChromaDB it_runbooks" if incident.status == "RESOLVED" else "Awaiting verified outcome"}
         ]
     }
 

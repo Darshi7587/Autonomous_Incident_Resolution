@@ -25,6 +25,7 @@ export default function ChaosLab() {
   const [scenarios, setScenarios] = useState([]);
   const [experiments, setExperiments] = useState([]);
   const [benchmark, setBenchmark] = useState(null);
+  const [lastRunResult, setLastRunResult] = useState(null);
   const [runningScenario, setRunningScenario] = useState(null);
   const [runningBench, setRunningBench] = useState(false);
   const { addNotification } = useApp();
@@ -52,6 +53,7 @@ export default function ChaosLab() {
     setRunningScenario(scenarioId);
     try {
       const res = await nexusApi.runChaosExperiment(scenarioId, 'isolated-chaos-lab');
+      setLastRunResult(res.data);
       addNotification({
         type: res.data?.recovery_verified ? 'success' : 'warning',
         title: `Experiment: ${scenarioId}`,
@@ -145,6 +147,32 @@ export default function ChaosLab() {
           <span className="font-mono underline">CONTROLLED_LABELED_BENCHMARK</span>, completely separate from live production infrastructure telemetry.
         </div>
       </div>
+
+      {lastRunResult && (
+        <div className="nexus-card p-5 space-y-3 border-l-4 border-l-amber-400">
+          <div className="flex items-center justify-between text-xs">
+            <span className="font-bold text-amber-200 uppercase font-mono">
+              Live Scenario Trace: {lastRunResult.scenario} ({lastRunResult.id})
+            </span>
+            <button onClick={() => setLastRunResult(null)} className="text-slate-400 hover:text-white">Dismiss</button>
+          </div>
+          <div className="grid grid-cols-2 md:grid-cols-6 gap-2 text-[11px] font-mono">
+            {[
+              ['1. Inject Fault', lastRunResult.scenario, true],
+              ['2. Detect (MTTD)', `${lastRunResult.mttd_seconds}s`, true],
+              ['3. RCA Synthesis', lastRunResult.rca_summary, true],
+              ['4. Remediate (MTTR)', `${lastRunResult.mttr_seconds}s`, lastRunResult.status === 'COMPLETED'],
+              ['5. Verification', lastRunResult.recovery_verified ? 'VERIFIED' : 'ESCALATED', lastRunResult.recovery_verified],
+              ['6. Final Outcome', lastRunResult.status, lastRunResult.status === 'COMPLETED']
+            ].map(([label, detail, ok]) => (
+              <div key={label} className={`p-2.5 rounded border ${ok ? 'bg-emerald-950/20 border-emerald-700/40 text-emerald-200' : 'bg-amber-950/20 border-amber-700/40 text-amber-200'}`}>
+                <div className="font-bold text-[10px]">{label}</div>
+                <div className="text-slate-200 mt-0.5 line-clamp-2">{detail}</div>
+              </div>
+            ))}
+          </div>
+        </div>
+      )}
 
       {/* Fault Injection Cards */}
       <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">

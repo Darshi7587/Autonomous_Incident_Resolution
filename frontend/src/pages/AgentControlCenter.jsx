@@ -6,22 +6,29 @@ import { nexusApi } from '../services/api';
 import { useApp } from '../context/AppContext';
 
 const AGENT_POSITIONS = {
-  'agent-1': { x: 40, y: 40 },
-  'agent-2': { x: 230, y: 40 },
-  'agent-3': { x: 420, y: 40 },
-  'agent-4': { x: 610, y: 40 },
-  'agent-8': { x: 40, y: 155 },
-  'agent-9': { x: 230, y: 155 },
-  'agent-5': { x: 420, y: 155 },
-  'agent-7': { x: 610, y: 155 },
-  'agent-6': { x: 140, y: 270 },
-  'agent-10': { x: 330, y: 270 },
-  'agent-11': { x: 520, y: 270 },
-  'agent-12': { x: 230, y: 385 },
-  'agent-13': { x: 420, y: 385 }
+  'agent-0': { x: 20, y: 20 },
+  'agent-1': { x: 200, y: 20 },
+  'agent-2': { x: 380, y: 20 },
+  'agent-3': { x: 560, y: 20 },
+  'agent-4': { x: 740, y: 20 },
+  'agent-8': { x: 20, y: 125 },
+  'agent-9': { x: 200, y: 125 },
+  'agent-5': { x: 380, y: 125 },
+  'agent-7': { x: 560, y: 125 },
+  'agent-15': { x: 740, y: 125 },
+  'agent-16': { x: 20, y: 230 },
+  'agent-17': { x: 200, y: 230 },
+  'agent-6': { x: 380, y: 230 },
+  'agent-10': { x: 560, y: 230 },
+  'agent-11': { x: 740, y: 230 },
+  'agent-14': { x: 140, y: 340 },
+  'agent-12': { x: 330, y: 340 },
+  'agent-13': { x: 520, y: 340 },
+  'agent-18': { x: 700, y: 340 }
 };
 
 const FLOW_EDGES = [
+  { id: 'e0-1', source: 'agent-0', target: 'agent-1', animated: true },
   { id: 'e1-2', source: 'agent-1', target: 'agent-2', animated: true },
   { id: 'e2-3', source: 'agent-2', target: 'agent-3', animated: true },
   { id: 'e3-4', source: 'agent-3', target: 'agent-4', animated: true },
@@ -29,16 +36,22 @@ const FLOW_EDGES = [
   { id: 'e8-9', source: 'agent-8', target: 'agent-9', animated: true },
   { id: 'e9-5', source: 'agent-9', target: 'agent-5', animated: true },
   { id: 'e5-7', source: 'agent-5', target: 'agent-7', animated: true },
-  { id: 'e7-6', source: 'agent-7', target: 'agent-6', animated: true },
+  { id: 'e7-15', source: 'agent-7', target: 'agent-15', animated: true },
+  { id: 'e15-16', source: 'agent-15', target: 'agent-16', animated: true },
+  { id: 'e16-17', source: 'agent-16', target: 'agent-17', animated: true },
+  { id: 'e17-6', source: 'agent-17', target: 'agent-6', animated: true },
   { id: 'e6-10', source: 'agent-6', target: 'agent-10', animated: true },
   { id: 'e10-11', source: 'agent-10', target: 'agent-11', animated: true },
-  { id: 'e11-12', source: 'agent-11', target: 'agent-12', animated: true, label: 'Approval Gate' },
-  { id: 'e12-13', source: 'agent-12', target: 'agent-13', animated: true }
+  { id: 'e11-14', source: 'agent-11', target: 'agent-14', animated: true, label: 'What-If' },
+  { id: 'e14-12', source: 'agent-14', target: 'agent-12', animated: true, label: 'Approval Gate' },
+  { id: 'e12-13', source: 'agent-12', target: 'agent-13', animated: true },
+  { id: 'e13-18', source: 'agent-13', target: 'agent-18', animated: true }
 ];
 
 export default function AgentControlCenter() {
   const [agents, setAgents] = useState([]);
   const [recentExecutions, setRecentExecutions] = useState([]);
+  const [selectedAgent, setSelectedAgent] = useState(null);
   const [loading, setLoading] = useState(true);
   const { lastAgentEvent } = useApp();
 
@@ -122,21 +135,52 @@ export default function AgentControlCenter() {
         </button>
       </div>
 
-      {/* Live LangGraph Orchestration Canvas */}
-      <div className="nexus-card p-4">
-        <div className="flex items-center justify-between mb-2 px-2">
+      {/* Live LangGraph Orchestration Canvas + Selected Agent Inspector */}
+      <div className="nexus-card p-4 space-y-3">
+        <div className="flex items-center justify-between px-2">
           <span className="text-xs font-bold text-slate-200 uppercase tracking-wider">
-            Live Cognitive Workflow Orchestration (LangGraph StateGraph)
+            Live Cognitive Workflow Orchestration ({agents.length} Specialist Stages)
           </span>
-          <span className="text-[11px] font-mono text-slate-400">Real-Time Execution Highlighting</span>
+          <span className="text-[11px] font-mono text-slate-400">Click any agent node to inspect handoff I/O &amp; tool calls</span>
         </div>
-        <div className="h-[460px] rounded-lg bg-slate-950/70 border border-slate-800/80 overflow-hidden">
-          <ReactFlow nodes={flowNodes} edges={FLOW_EDGES} fitView>
+        <div className="h-[440px] rounded-lg bg-slate-950/70 border border-slate-800/80 overflow-hidden">
+          <ReactFlow
+            nodes={flowNodes}
+            edges={FLOW_EDGES}
+            onNodeClick={(_e, node) => {
+              const found = agents.find((a) => a.id === node.id);
+              if (found) setSelectedAgent(found);
+            }}
+            fitView
+          >
             <Background color="#1E293B" gap={16} />
             <Controls className="fill-slate-400" />
             <MiniMap nodeColor="#3B82F6" maskColor="rgba(11, 15, 25, 0.8)" style={{ background: '#0F172A' }} />
           </ReactFlow>
         </div>
+
+        {selectedAgent && (
+          <div className="p-4 rounded-xl bg-slate-900/80 border border-indigo-500/40 text-xs font-mono space-y-2">
+            <div className="flex items-center justify-between">
+              <span className="text-indigo-300 font-bold text-sm">{selectedAgent.name} ({selectedAgent.id.toUpperCase()})</span>
+              <button onClick={() => setSelectedAgent(null)} className="px-2 py-0.5 rounded bg-slate-800 text-slate-400 hover:text-white">✕</button>
+            </div>
+            <div className="text-slate-300">{selectedAgent.responsibility}</div>
+            <div className="grid grid-cols-1 md:grid-cols-2 gap-3 pt-2">
+              <div className="p-2.5 rounded bg-slate-950/70 border border-slate-800">
+                <span className="text-slate-500 block text-[10px]">LAST INPUT STATE</span>
+                <span className="text-slate-200">{selectedAgent.last_input || 'Awaiting next investigation cycle'}</span>
+              </div>
+              <div className="p-2.5 rounded bg-slate-950/70 border border-slate-800">
+                <span className="text-slate-500 block text-[10px]">OUTPUT EVIDENCE</span>
+                <span className="text-cyan-300">{selectedAgent.last_output || 'Idle / ready'}</span>
+              </div>
+            </div>
+            <div className="text-slate-400 text-[11px]">
+              Tools: {(selectedAgent.tool_calls || []).join(', ')} • Avg Duration: {selectedAgent.avg_duration_ms}ms • Runs: {selectedAgent.total_runs} • Errors: {selectedAgent.errors_count}
+            </div>
+          </div>
+        )}
       </div>
 
       {/* Agents Roster */}

@@ -115,47 +115,168 @@ export default function CommandCenter() {
   }
 
   const live = latestTelemetry || data?.live_telemetry || {};
+  const cond = data?.condition_summary || {};
+  const broken = cond.broken || [];
+  const degraded = cond.degraded || [];
+  const atRisk = cond.at_risk || [];
+  const attention = cond.requires_attention || {};
+  const opsTimeline = data?.operations_timeline || [];
 
   return (
-    <div className="space-y-8 max-w-7xl mx-auto">
-      {/* Header */}
-      <div className="flex flex-col md:flex-row md:items-center justify-between gap-4">
+    <div className="space-y-7 max-w-7xl mx-auto">
+      {/* Operational Header */}
+      <div className="flex flex-col md:flex-row md:items-center justify-between gap-4 border-b border-slate-800/80 pb-4">
         <div>
-          <h1 className="text-2xl font-bold tracking-tight text-slate-100 flex items-center gap-2.5">
-            Command Center
-            <span className="text-xs px-2.5 py-0.5 rounded-full font-mono bg-blue-500/10 text-blue-400 border border-blue-500/20">
-              {live.source || 'REAL TELEMETRY'}
+          <div className="flex flex-wrap items-center gap-2">
+            <h1 className="text-2xl font-bold tracking-tight text-slate-100">
+              Operations Command Center
+            </h1>
+            <span className="text-[11px] px-2.5 py-0.5 rounded-full font-mono bg-emerald-500/10 text-emerald-300 border border-emerald-500/20">
+              {live.source || 'LIVE TELEMETRY'} • {data?.live_vs_demo?.live_incidents ?? 0} Live / {data?.live_vs_demo?.demo_incidents ?? 0} Demo
             </span>
-          </h1>
+          </div>
           <p className="text-sm text-slate-400 mt-1">
-            Continuous real-time host, container, and PromQL telemetry with dynamic IQR/MAD & Isolation Forest detection.
+            Real-time condition summary across hosts ({data?.online_nodes ?? 0}/{data?.total_nodes ?? 0}), {data?.active_applications ?? 0} active processes, and {data?.services_monitored ?? 0} monitored services.
           </p>
         </div>
 
-        <div className="flex flex-wrap items-center gap-2.5">
+        <div className="flex flex-wrap items-center gap-2">
           <select
             value={chaosType}
             onChange={(e) => setChaosType(e.target.value)}
             className="px-3 py-2 rounded-lg bg-slate-900 border border-slate-700 text-xs font-mono text-slate-200 focus:outline-none focus:border-blue-500"
           >
-            <option value="cpu_saturation">Chaos: CPU Saturation</option>
-            <option value="memory_leak">Chaos: Memory Pressure</option>
+            <option value="cpu_saturation">Demo Fault: CPU Saturation</option>
+            <option value="memory_leak">Demo Fault: Memory Pressure</option>
           </select>
           <button
             onClick={fetchAll}
-            className="px-3.5 py-2 rounded-lg bg-slate-800/80 hover:bg-slate-700/80 border border-slate-700/80 text-xs font-medium text-slate-300 transition-all flex items-center gap-2"
+            className="px-3 py-2 rounded-lg bg-slate-800/80 hover:bg-slate-700/80 border border-slate-700/80 text-xs font-medium text-slate-300 flex items-center gap-1.5"
           >
-            <RefreshCw className="w-3.5 h-3.5" />
-            Refresh
+            <RefreshCw className="w-3.5 h-3.5" /> Refresh
           </button>
           <button
             onClick={triggerChaosTest}
             disabled={simulating}
-            className="px-4 py-2 rounded-lg bg-gradient-to-r from-red-600 to-rose-600 hover:from-red-500 hover:to-rose-500 text-white font-medium text-xs shadow-lg shadow-red-500/20 transition-all flex items-center gap-2 disabled:opacity-50"
+            className="px-3.5 py-2 rounded-lg bg-amber-600/20 hover:bg-amber-600/30 border border-amber-500/40 text-amber-200 font-medium text-xs flex items-center gap-1.5 disabled:opacity-50"
           >
             <Play className={`w-3.5 h-3.5 ${simulating ? 'animate-spin' : ''}`} />
-            {simulating ? 'Investigating...' : 'Inject Real Chaos Test'}
+            {simulating ? 'Executing Recovery Loop...' : 'Run Controlled Recovery Demo'}
           </button>
+        </div>
+      </div>
+
+      {/* 6 SRE Operational Questions Grid */}
+      <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
+        <div onClick={() => navigate('/incidents')} className="nexus-card p-4 cursor-pointer hover:border-rose-500/40 transition-colors border-l-4 border-l-rose-500">
+          <div className="flex items-center justify-between text-xs font-mono text-slate-400">
+            <span>WHAT IS BROKEN?</span>
+            <span className="text-rose-400 font-bold">{broken.length} issue(s)</span>
+          </div>
+          <div className="mt-2 space-y-1">
+            {broken.slice(0, 2).map((b, i) => (
+              <div key={i} className="text-xs text-slate-200 truncate font-medium">• {b.title}</div>
+            ))}
+            {broken.length === 0 && <div className="text-xs text-emerald-400 font-mono">No critical failures active.</div>}
+          </div>
+        </div>
+
+        <div onClick={() => navigate('/service-intelligence')} className="nexus-card p-4 cursor-pointer hover:border-amber-500/40 transition-colors border-l-4 border-l-amber-500">
+          <div className="flex items-center justify-between text-xs font-mono text-slate-400">
+            <span>WHAT IS DEGRADED?</span>
+            <span className="text-amber-400 font-bold">{degraded.length} signal(s)</span>
+          </div>
+          <div className="mt-2 space-y-1">
+            {degraded.slice(0, 2).map((d, i) => (
+              <div key={i} className="text-xs text-slate-200 truncate font-medium">• {d.title}</div>
+            ))}
+            {degraded.length === 0 && <div className="text-xs text-emerald-400 font-mono">All monitored endpoints &amp; hosts nominal.</div>}
+          </div>
+        </div>
+
+        <div onClick={() => navigate('/predictive')} className="nexus-card p-4 cursor-pointer hover:border-indigo-500/40 transition-colors border-l-4 border-l-indigo-500">
+          <div className="flex items-center justify-between text-xs font-mono text-slate-400">
+            <span>WHAT IS AT RISK?</span>
+            <span className="text-indigo-300 font-bold">{atRisk.length} forecast(s)</span>
+          </div>
+          <div className="mt-2 space-y-1">
+            {atRisk.slice(0, 2).map((r, i) => (
+              <div key={i} className="text-xs text-slate-200 truncate font-mono">• {r.component}: score {r.risk_score} ({r.severity})</div>
+            ))}
+            {atRisk.length === 0 && <div className="text-xs text-slate-300 font-mono">Telemetry within adaptive dynamic baseline.</div>}
+          </div>
+        </div>
+
+        <div onClick={() => navigate('/remediation')} className="nexus-card p-4 cursor-pointer hover:border-cyan-500/40 transition-colors border-l-4 border-l-cyan-500">
+          <div className="flex items-center justify-between text-xs font-mono text-slate-400">
+            <span>REQUIRES ATTENTION</span>
+            <span className="text-cyan-300 font-bold">{attention.pending_approvals ?? 0} approval(s)</span>
+          </div>
+          <div className="mt-2 text-xs text-slate-300 font-mono">
+            Pending approvals: {attention.pending_approvals ?? 0} • Offline hosts: {attention.offline_nodes ?? 0} • Escalated: {attention.escalated_incidents ?? 0}
+          </div>
+        </div>
+
+        <div onClick={() => navigate('/intelligence')} className="nexus-card p-4 cursor-pointer hover:border-blue-500/40 transition-colors border-l-4 border-l-blue-500">
+          <div className="flex items-center justify-between text-xs font-mono text-slate-400">
+            <span>RIO INVESTIGATING</span>
+            <span className="text-blue-300 font-bold">{data?.investigating_incidents ?? 0} active</span>
+          </div>
+          <div className="mt-2 text-xs text-slate-300 font-mono">
+            Active investigations: {data?.investigating_incidents ?? 0} • Remediating: {data?.remediating_count ?? 0} • {data?.total_agent_executions ?? 0} agent runs
+          </div>
+        </div>
+
+        <div onClick={() => navigate('/incidents')} className="nexus-card p-4 cursor-pointer hover:border-emerald-500/40 transition-colors border-l-4 border-l-emerald-500">
+          <div className="flex items-center justify-between text-xs font-mono text-slate-400">
+            <span>VERIFIED RECOVERIES</span>
+            <span className="text-emerald-400 font-bold">{data?.resolved_incidents ?? 0} resolved</span>
+          </div>
+          <div className="mt-2 text-xs text-slate-300 font-mono">
+            Verified Execs: {data?.verified_recoveries ?? 0} • MTTR: {data?.mttr_minutes ?? 0}m • MTTD: {data?.mttd_minutes ?? 0}m
+          </div>
+        </div>
+      </div>
+
+      {/* Prominent Live Operations Timeline */}
+      <div className="nexus-card p-5 space-y-3">
+        <div className="flex items-center justify-between">
+          <div>
+            <h2 className="text-sm font-bold text-slate-100 uppercase tracking-wider">Live Autonomous Operations Timeline</h2>
+            <p className="text-xs text-slate-400">Real-time feed linking incident investigations, RCA findings, remediation executions, and verifications.</p>
+          </div>
+          <button
+            onClick={() => navigate('/intelligence')}
+            className="text-xs text-blue-400 hover:text-blue-300 font-medium flex items-center gap-1"
+          >
+            Inspect Recovery Loop <ArrowUpRight className="w-3.5 h-3.5" />
+          </button>
+        </div>
+
+        <div className="divide-y divide-slate-800/70 max-h-60 overflow-y-auto text-xs font-mono">
+          {opsTimeline.slice(0, 8).map((ev, idx) => (
+            <div
+              key={idx}
+              onClick={() => ev.incident_id && navigate(`/intelligence?id=${ev.incident_id}`)}
+              className="py-2.5 flex items-center justify-between gap-4 hover:bg-slate-800/30 px-2 rounded cursor-pointer"
+            >
+              <div className="min-w-0">
+                <span className={`px-1.5 py-0.5 rounded text-[10px] mr-2 ${
+                  ev.category === 'RECOVERY' ? 'bg-emerald-500/15 text-emerald-300' :
+                  ev.category === 'ROLLBACK' ? 'bg-rose-500/15 text-rose-300' :
+                  'bg-indigo-500/15 text-indigo-300'
+                }`}>{ev.category}</span>
+                <span className="text-slate-100 font-semibold">{ev.title}</span>
+                <span className="text-slate-400 ml-2 truncate">{ev.detail}</span>
+              </div>
+              <span className="text-slate-500 flex-shrink-0">
+                {ev.timestamp ? new Date(ev.timestamp).toLocaleTimeString() : 'N/A'}
+              </span>
+            </div>
+          ))}
+          {opsTimeline.length === 0 && (
+            <div className="py-6 text-center text-slate-500">No investigation or recovery events yet.</div>
+          )}
         </div>
       </div>
 

@@ -14,6 +14,8 @@ export default function ServiceDependencyMap() {
   const [depType, setDepType] = useState('HTTP_API');
   const [simTarget, setSimTarget] = useState('');
   const [simResult, setSimResult] = useState(null);
+  const [selectedNodeInfo, setSelectedNodeInfo] = useState(null);
+  const [inspectingNode, setInspectingNode] = useState(false);
   const { addNotification } = useApp();
 
   const fetchTopology = async () => {
@@ -118,18 +120,31 @@ export default function ServiceDependencyMap() {
     }
   };
 
+  const handleNodeClick = async (_event, node) => {
+    setInspectingNode(true);
+    try {
+      const res = await nexusApi.inspectTopologyNode(node.id);
+      setSelectedNodeInfo(res.data);
+      setSimTarget(node.id);
+    } catch (err) {
+      console.error('Node inspection failed:', err);
+    } finally {
+      setInspectingNode(false);
+    }
+  };
+
   return (
     <div className="space-y-6 max-w-7xl mx-auto">
       <div className="flex flex-col md:flex-row md:items-center justify-between gap-4">
         <div>
           <h1 className="text-2xl font-bold tracking-tight text-slate-100 flex items-center gap-2.5">
-            Service Dependency Map
+            Infrastructure Digital Twin
             <span className="text-xs px-2.5 py-0.5 rounded-full font-mono bg-cyan-500/10 text-cyan-400 border border-cyan-500/20">
               {rawNodes.length} NODES • {edges.length} EDGES
             </span>
           </h1>
           <p className="text-sm text-slate-400 mt-1">
-            Live database-backed infrastructure and microservice dependency topology highlighting incident blast radius.
+            Click any component to inspect live resource health, processes, upstream callers, downstream dependencies, incidents, and cascade simulations.
           </p>
         </div>
 
@@ -228,31 +243,129 @@ export default function ServiceDependencyMap() {
         </button>
       </form>
 
-      {/* Interactive Graph Canvas */}
-      <div className="nexus-card p-4">
-        <div className="flex items-center justify-between mb-3 px-2 text-xs">
-          <div className="flex items-center gap-4">
-            <span className="flex items-center gap-1.5 text-slate-300">
-              <span className="w-2.5 h-2.5 rounded-full bg-emerald-400" /> Healthy Nodes
-            </span>
-            <span className="flex items-center gap-1.5 text-red-400">
-              <span className="w-2.5 h-2.5 rounded-full bg-red-400 animate-ping" /> Active Blast Radius
-            </span>
+      {/* Interactive Digital Twin Canvas + Component Inspector */}
+      <div className="grid grid-cols-1 lg:grid-cols-3 gap-5">
+        <div className={`nexus-card p-4 ${selectedNodeInfo ? 'lg:col-span-2' : 'lg:col-span-3'}`}>
+          <div className="flex items-center justify-between mb-3 px-2 text-xs">
+            <div className="flex items-center gap-4">
+              <span className="flex items-center gap-1.5 text-slate-300">
+                <span className="w-2.5 h-2.5 rounded-full bg-emerald-400" /> Healthy Nodes
+              </span>
+              <span className="flex items-center gap-1.5 text-amber-300">
+                <span className="w-2.5 h-2.5 rounded-full bg-amber-400" /> What-If Impact
+              </span>
+              <span className="flex items-center gap-1.5 text-red-400">
+                <span className="w-2.5 h-2.5 rounded-full bg-red-400 animate-ping" /> Active Blast Radius
+              </span>
+            </div>
+            <span className="font-mono text-slate-400">Click any node to inspect component</span>
           </div>
-          <span className="font-mono text-slate-400">Interactive React Flow Topology</span>
+
+          <div className="h-[520px] rounded-xl bg-slate-950/80 border border-slate-800/80 overflow-hidden relative">
+            <ReactFlow nodes={styledNodes} edges={edges} onNodeClick={handleNodeClick} fitView>
+              <Background color="#1E293B" gap={20} />
+              <Controls className="fill-slate-400" />
+              <MiniMap
+                nodeColor={(node) => (node.data?.status === 'CRITICAL' ? '#EF4444' : '#10B981')}
+                maskColor="rgba(11, 15, 25, 0.85)"
+                style={{ background: '#0F172A' }}
+              />
+            </ReactFlow>
+          </div>
         </div>
 
-        <div className="h-[520px] rounded-xl bg-slate-950/80 border border-slate-800/80 overflow-hidden relative">
-          <ReactFlow nodes={styledNodes} edges={edges} fitView>
-            <Background color="#1E293B" gap={20} />
-            <Controls className="fill-slate-400" />
-            <MiniMap
-              nodeColor={(node) => (node.data?.status === 'CRITICAL' ? '#EF4444' : '#10B981')}
-              maskColor="rgba(11, 15, 25, 0.85)"
-              style={{ background: '#0F172A' }}
-            />
-          </ReactFlow>
-        </div>
+        {selectedNodeInfo && (
+          <div className="nexus-card p-5 space-y-4 text-xs h-[575px] overflow-y-auto">
+            <div className="flex items-start justify-between border-b border-slate-800 pb-3">
+              <div>
+                <span className="text-[10px] font-mono uppercase text-cyan-400">{selectedNodeInfo.node_type}</span>
+                <h2 className="text-base font-bold text-slate-100">{selectedNodeInfo.name}</h2>
+                <div className="text-[11px] font-mono text-slate-400">
+                  {selectedNodeInfo.ip_address || '127.0.0.1'} • group: {selectedNodeInfo.host_group}
+                </div>
+              </div>
+              <button onClick={() => setSelectedNodeInfo(null)} className="px-2 py-1 rounded bg-slate-800 text-slate-400 hover:text-white">✕</button>
+            </div>
+
+            {inspectingNode ? (
+              <div className="text-slate-400 font-mono">Loading twin telemetry...</div>
+            ) : (
+              <>
+                <div className="flex items-center justify-between font-mono p-2.5 rounded bg-slate-900/60 border border-slate-800">
+                  <span>Status: <strong>{selectedNodeInfo.status}</strong></span>
+                  <button onClick={handleSimulateFailure} className="text-amber-300 hover:underline">Simulate Failure</button>
+                </div>
+
+                {selectedNodeInfo.live_metrics && (
+                  <div className="p-2.5 rounded bg-slate-900/60 border border-slate-800 font-mono space-y-1">
+                    <div className="text-slate-400 uppercase text-[10px]">Live Host Metrics</div>
+                    <div>CPU {selectedNodeInfo.live_metrics.cpu}% • Mem {selectedNodeInfo.live_metrics.memory}% • Disk {selectedNodeInfo.live_metrics.disk}%</div>
+                  </div>
+                )}
+
+                {selectedNodeInfo.database_health && (
+                  <div className="p-2.5 rounded bg-slate-900/60 border border-slate-800 font-mono space-y-1">
+                    <div className="text-slate-400 uppercase text-[10px]">Database Telemetry</div>
+                    <div>{selectedNodeInfo.database_health.db_type} • {selectedNodeInfo.database_health.status} • {selectedNodeInfo.database_health.latency_ms}ms</div>
+                  </div>
+                )}
+
+                <div>
+                  <span className="text-[10px] font-mono uppercase text-slate-400 block mb-1">
+                    Upstream Callers ({selectedNodeInfo.upstream_callers?.length || 0})
+                  </span>
+                  <div className="space-y-1 font-mono">
+                    {(selectedNodeInfo.upstream_callers || []).map((u, idx) => (
+                      <div key={idx} className="px-2 py-1 rounded bg-slate-900 border border-slate-800">{u.service} ({u.type})</div>
+                    ))}
+                    {(selectedNodeInfo.upstream_callers || []).length === 0 && <div className="text-slate-500">None registered</div>}
+                  </div>
+                </div>
+
+                <div>
+                  <span className="text-[10px] font-mono uppercase text-slate-400 block mb-1">
+                    Downstream Dependencies ({selectedNodeInfo.downstream_dependencies?.length || 0})
+                  </span>
+                  <div className="space-y-1 font-mono">
+                    {(selectedNodeInfo.downstream_dependencies || []).map((d, idx) => (
+                      <div key={idx} className="px-2 py-1 rounded bg-slate-900 border border-slate-800">{d.service} ({d.type})</div>
+                    ))}
+                    {(selectedNodeInfo.downstream_dependencies || []).length === 0 && <div className="text-slate-500">None registered</div>}
+                  </div>
+                </div>
+
+                {(selectedNodeInfo.top_processes || []).length > 0 && (
+                  <div>
+                    <span className="text-[10px] font-mono uppercase text-slate-400 block mb-1">Top Host Applications</span>
+                    <div className="space-y-1 font-mono">
+                      {selectedNodeInfo.top_processes.slice(0, 5).map((p) => (
+                        <div key={p.pid} className="flex justify-between px-2 py-1 rounded bg-slate-900 border border-slate-800 text-[10px]">
+                          <span className="truncate">{p.process_name} ({p.pid})</span>
+                          <span className="text-cyan-300">{p.memory_mb} MB</span>
+                        </div>
+                      ))}
+                    </div>
+                  </div>
+                )}
+
+                <div>
+                  <span className="text-[10px] font-mono uppercase text-slate-400 block mb-1">
+                    Impacting Incidents ({selectedNodeInfo.related_incidents?.length || 0})
+                  </span>
+                  <div className="space-y-1">
+                    {(selectedNodeInfo.related_incidents || []).map((ri) => (
+                      <div key={ri.id} className="p-2 rounded bg-rose-950/20 border border-rose-800/30 font-mono text-[10px]">
+                        <div className="text-rose-300 font-semibold">{ri.title}</div>
+                        <div className="text-slate-400">{ri.severity} • {ri.status}</div>
+                      </div>
+                    ))}
+                    {(selectedNodeInfo.related_incidents || []).length === 0 && <div className="text-slate-500 font-mono">No active or recent incidents.</div>}
+                  </div>
+                </div>
+              </>
+            )}
+          </div>
+        )}
       </div>
     </div>
   );

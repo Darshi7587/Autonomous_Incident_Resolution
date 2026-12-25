@@ -100,7 +100,7 @@ async def get_integrations_status(db: Session = Depends(get_db)):
             _guarded(prom_client.check_health(retries=1), {"connected": False, "status": "Disconnected", "diagnostic": "Prometheus health probe timed out."}),
             _guarded(loki_client.check_health(retries=1), {"connected": False, "status": "Disconnected", "diagnostic": "Loki health probe timed out."}),
             _guarded(_INTEGRATIONS_DOCKER_CLIENT.ping(), False),
-            _guarded(OpenTelemetryClient(endpoint=_normalize_local_probe(otel_url)).check_health(), {"connected": True, "status": "Connected"}),
+            _guarded(OpenTelemetryClient(endpoint=_normalize_local_probe(otel_url)).check_health(), {"connected": False, "status": "Disconnected", "in_process_tracing": True}),
             _guarded(BlackboxProber(exporter_url=_normalize_local_probe(bb_url)).check_exporter_health(), {"connected": False, "status": "Disconnected"}),
             _guarded(llm_client.check_ollama_health(), {"connected": False, "status": "Disconnected", "models": []}),
             _guarded(asyncio.to_thread(KubernetesClient(api_server=None if k8s_url == "Not configured" else k8s_url).check_health), {"connected": False, "status": "Not configured"})
@@ -150,10 +150,11 @@ async def get_integrations_status(db: Session = Depends(get_db)):
                 "name": "OpenTelemetry Tracing",
                 "type": "TRACES",
                 "endpoint": otel_url,
-                "connected": otel_health.get("connected", True),
-                "status": _map_status(otel_health.get("status", ""), otel_health.get("connected", True), otel_url),
-                "diagnostic": otel_health.get("diagnostic", "In-process W3C TraceContext middleware active."),
-                "description": "Distributed W3C TraceContext spans and request latency tracking."
+                "connected": otel_health.get("connected", False),
+                "in_process_tracing": otel_health.get("in_process_tracing", True),
+                "status": _map_status(otel_health.get("status", ""), otel_health.get("connected", False), otel_url),
+                "diagnostic": otel_health.get("diagnostic", "External OTel collector unreachable; in-process W3C TraceContext middleware active."),
+                "description": "External OpenTelemetry Collector health & in-process W3C TraceContext spans."
             },
             {
                 "id": "blackbox",

@@ -23,16 +23,24 @@ class ApplicationProcessMonitor:
     """
     def __init__(self, history_maxlen: int = 60):
         self._lock = threading.Lock()
+        self._collect_lock = threading.Lock()
+        self._services_lock = threading.Lock()
+        self._last_collect_ts: float = 0.0
+        self._last_services_ts: float = 0.0
         self.process_history: Dict[str, deque] = defaultdict(lambda: deque(maxlen=history_maxlen))
         self.latest_processes: Dict[str, List[Dict[str, Any]]] = {}
         self.latest_services: Dict[str, List[Dict[str, Any]]] = {}
         self.host_name = socket.gethostname()
 
-    def collect_local_processes(self, limit: int = 500) -> List[Dict[str, Any]]:
+    def collect_local_processes(self, limit: int = 500, min_interval: float = 1.5) -> List[Dict[str, Any]]:
         """Sample live OS processes with CPU %, memory MB, status, uptime, and thread count."""
-        now = time.time()
-        cpu_count = max(1, psutil.cpu_count(logical=True) or 1)
-        items = []
+        with self._collect_lock:
+            now = time.time()
+            cached = self.latest_processes.get(self.host_name)
+            if cached and (now - self._last_collect_ts) < min_interval:
+                return list(cached)[:limit]
+            cpu_count = max(1, psutil.cpu_count(logical=True) or 1)
+            items = []
 
         for proc in psutil.process_iter(["pid", "name", "cpu_percent", "memory_info", "memory_percent", "status", "create_time", "num_threads"]):
             try:
@@ -83,6 +91,7 @@ class ApplicationProcessMonitor:
 
         with self._lock:
             self.latest_processes[self.host_name] = items
+            self._last_collect_ts = time.time()
             for pname, vals in agg.items():
                 key = f"{self.host_name}:{pname.lower()}"
                 self.process_history[key].append({
@@ -96,54 +105,59 @@ class ApplicationProcessMonitor:
 
         return top_items
 
-    def collect_local_services(self, limit: int = 40) -> List[Dict[str, Any]]:
+    def collect_local_services(self, limit: int = 40, min_interval: float = 15.0) -> List[Dict[str, Any]]:
         """Collect OS background services via Windows Service API or Linux systemd."""
-        services = []
-        os_name = platform.system()
+        with self._services_lock:
+            now = time.time()
+            cached = self.latest_services.get(self.host_name)
+            if cached and (now - self._last_services_ts) < min_interval:
+                return list(cached)[:limit]
+            services = []
+            os_name = platform.system()
 
-        if os_name == "Windows":
-            try:
-                for svc in psutil.win_service_iter():
-                    try:
-                        s_info = svc.as_dict()
-                        services.append({
-                            "node_name": self.host_name,
-                            "name": s_info.get("name"),
-                            "display_name": s_info.get("display_name"),
-                            "status": s_info.get("status", "unknown"),
-                            "start_type": s_info.get("start_type", "unknown")
-                        })
-                    except Exception:
-                        continue
-            except Exception as e:
-                logger.debug(f"Windows service enumeration error: {e}")
-        elif os_name == "Linux":
-            systemctl = shutil.which("systemctl")
-            if systemctl:
+            if os_name == "Windows":
                 try:
-                    proc = subprocess.run(
-                        [systemctl, "list-units", "--type=service", "--all", "--no-pager", "--no-legend", "--plain"],
-                        capture_output=True, text=True, timeout=4
-                    )
-                    if proc.returncode == 0:
-                        for line in proc.stdout.splitlines():
-                            parts = line.split(None, 4)
-                            if len(parts) >= 4:
-                                services.append({
-                                    "node_name": self.host_name,
-                                    "name": parts[0],
-                                    "display_name": parts[4] if len(parts) > 4 else parts[0],
-                                    "status": parts[3],
-                                    "start_type": parts[1]
-                                })
+                    for svc in psutil.win_service_iter():
+                        try:
+                            s_info = svc.as_dict()
+                            services.append({
+                                "node_name": self.host_name,
+                                "name": s_info.get("name"),
+                                "display_name": s_info.get("display_name"),
+                                "status": s_info.get("status", "unknown"),
+                                "start_type": s_info.get("start_type", "unknown")
+                            })
+                        except Exception:
+                            continue
                 except Exception as e:
-                    logger.debug(f"Linux systemd enumeration error: {e}")
+                    logger.debug(f"Windows service enumeration error: {e}")
+            elif os_name == "Linux":
+                systemctl = shutil.which("systemctl")
+                if systemctl:
+                    try:
+                        proc = subprocess.run(
+                            [systemctl, "list-units", "--type=service", "--all", "--no-pager", "--no-legend", "--plain"],
+                            capture_output=True, text=True, timeout=4
+                        )
+                        if proc.returncode == 0:
+                            for line in proc.stdout.splitlines():
+                                parts = line.split(None, 4)
+                                if len(parts) >= 4:
+                                    services.append({
+                                        "node_name": self.host_name,
+                                        "name": parts[0],
+                                        "display_name": parts[4] if len(parts) > 4 else parts[0],
+                                        "status": parts[3],
+                                        "start_type": parts[1]
+                                    })
+                    except Exception as e:
+                        logger.debug(f"Linux systemd enumeration error: {e}")
 
-        # Prioritize running services first
-        services.sort(key=lambda s: (0 if s["status"] == "running" else 1, s["name"] or ""))
-        with self._lock:
-            self.latest_services[self.host_name] = services[:limit]
-        return services[:limit]
+            services.sort(key=lambda s: (0 if s["status"] == "running" else 1, s["name"] or ""))
+            with self._lock:
+                self.latest_services[self.host_name] = services[:limit]
+                self._last_services_ts = time.time()
+            return services[:limit]
 
     def ingest_remote_processes(self, node_name: str, processes: List[Dict[str, Any]], services: List[Dict[str, Any]] = None):
         """Store process and service telemetry transmitted by a remote RIO Node Agent."""

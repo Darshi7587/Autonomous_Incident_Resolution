@@ -33,7 +33,7 @@ class ApplicationProcessMonitor:
         self.latest_services: Dict[str, List[Dict[str, Any]]] = {}
         self.host_name = socket.gethostname()
 
-    def collect_local_processes(self, limit: int = 500, min_interval: float = 4.0) -> List[Dict[str, Any]]:
+    def collect_local_processes(self, limit: int = 500, min_interval: float = 2.0) -> List[Dict[str, Any]]:
         """Sample live OS processes with CPU %, memory MB, status, uptime, and thread count."""
         with self._collect_lock:
             now = time.time()
@@ -41,9 +41,10 @@ class ApplicationProcessMonitor:
             if cached and (now - self._last_collect_ts) < min_interval:
                 return list(cached)[:limit]
             cpu_count = max(1, psutil.cpu_count(logical=True) or 1)
+            total_mem_mb = max(1.0, psutil.virtual_memory().total / (1024 * 1024))
             items = []
 
-            for proc in psutil.process_iter(["pid", "name", "cpu_percent", "memory_info", "memory_percent", "status"]):
+            for proc in psutil.process_iter(["pid", "name", "cpu_percent", "memory_info", "status"]):
                 try:
                     info = proc.info
                     name = info.get("name")
@@ -52,6 +53,7 @@ class ApplicationProcessMonitor:
                         continue
                     mem_info = info.get("memory_info")
                     mem_mb = round((mem_info.rss / (1024 * 1024)), 2) if mem_info else 0.0
+                    mem_pct = round((mem_mb / total_mem_mb) * 100.0, 2)
                     cpu_raw = float(info.get("cpu_percent") or 0.0)
                     cpu_norm = round(min(100.0, cpu_raw / cpu_count), 2)
 
@@ -72,7 +74,7 @@ class ApplicationProcessMonitor:
                         "process_name": name,
                         "cpu_percent": cpu_norm,
                         "memory_mb": mem_mb,
-                        "memory_percent": round(float(info.get("memory_percent") or 0.0), 2),
+                        "memory_percent": mem_pct,
                         "status": info.get("status", "running"),
                         "uptime_seconds": uptime_sec,
                         "num_threads": 1

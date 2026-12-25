@@ -27,14 +27,50 @@ class ApplicationProcessMonitor:
         self._services_lock = threading.Lock()
         self._last_collect_ts: float = 0.0
         self._last_services_ts: float = 0.0
-        self._create_times: Dict[tuple, float] = {}
+        self._meta_cache: Dict[tuple, Dict[str, Any]] = {}
         self.process_history: Dict[str, deque] = defaultdict(lambda: deque(maxlen=history_maxlen))
         self.latest_processes: Dict[str, List[Dict[str, Any]]] = {}
         self.latest_services: Dict[str, List[Dict[str, Any]]] = {}
         self.host_name = socket.gethostname()
 
+    def _get_static_proc_meta(self, proc: psutil.Process, pid: int, name: str, now: float) -> Dict[str, Any]:
+        """Cache static per-PID attributes (create_time, ppid, exe_path, username) once per PID."""
+        ct_key = (pid, name)
+        cached = self._meta_cache.get(ct_key)
+        if cached is not None:
+            return cached
+        c_time = now
+        ppid = None
+        exe_path = None
+        username = None
+        try:
+            c_time = proc.create_time()
+        except Exception:
+            pass
+        try:
+            ppid = proc.ppid()
+        except Exception:
+            pass
+        try:
+            exe_path = proc.exe()
+        except Exception:
+            pass
+        try:
+            username = proc.username()
+        except Exception:
+            pass
+        meta = {
+            "create_time": c_time,
+            "start_time": datetime.fromtimestamp(c_time, tz=timezone.utc).isoformat(),
+            "ppid": ppid,
+            "exe_path": exe_path,
+            "username": username,
+        }
+        self._meta_cache[ct_key] = meta
+        return meta
+
     def collect_local_processes(self, limit: int = 500, min_interval: float = 2.0) -> List[Dict[str, Any]]:
-        """Sample live OS processes with CPU %, memory MB, status, uptime, and thread count."""
+        """Sample live OS processes with CPU %, memory MB, PPID, start_time, exe_path, username, and uptime."""
         with self._collect_lock:
             now = time.time()
             cached = self.latest_processes.get(self.host_name)
@@ -57,26 +93,23 @@ class ApplicationProcessMonitor:
                     cpu_raw = float(info.get("cpu_percent") or 0.0)
                     cpu_norm = round(min(100.0, cpu_raw / cpu_count), 2)
 
-                    ct_key = (pid, name)
-                    c_time = self._create_times.get(ct_key)
-                    if c_time is None:
-                        try:
-                            c_time = proc.create_time()
-                        except Exception:
-                            c_time = now
-                        self._create_times[ct_key] = c_time
-                    uptime_sec = round(max(0.0, now - c_time), 1)
+                    meta = self._get_static_proc_meta(proc, pid, name, now)
+                    uptime_sec = round(max(0.0, now - meta["create_time"]), 1)
 
                     items.append({
                         "node_name": self.host_name,
                         "hostname": self.host_name,
                         "pid": pid,
+                        "ppid": meta["ppid"],
                         "process_name": name,
                         "cpu_percent": cpu_norm,
                         "memory_mb": mem_mb,
                         "memory_percent": mem_pct,
                         "status": info.get("status", "running"),
+                        "start_time": meta["start_time"],
                         "uptime_seconds": uptime_sec,
+                        "exe_path": meta["exe_path"],
+                        "username": meta["username"],
                         "num_threads": 1
                     })
                 except (psutil.NoSuchProcess, psutil.AccessDenied, psutil.ZombieProcess):
@@ -252,7 +285,10 @@ class ApplicationProcessMonitor:
         node_name: Optional[str] = None,
         search: Optional[str] = None,
         sort_by: str = "cpu_percent",
-        limit: int = 300
+        limit: int = 300,
+        status_filter: Optional[str] = None,
+        min_memory_mb: float = 0.0,
+        offset: int = 0
     ) -> List[Dict[str, Any]]:
         with self._lock:
             if node_name:
@@ -267,7 +303,13 @@ class ApplicationProcessMonitor:
                 if q in str(p.get("process_name", "")).lower()
                 or q in str(p.get("pid", ""))
                 or q in str(p.get("node_name", "")).lower()
+                or q in str(p.get("exe_path") or "").lower()
             ]
+        if status_filter and status_filter.upper() != "ALL":
+            sf = status_filter.lower()
+            items = [p for p in items if str(p.get("status", "")).lower() == sf]
+        if min_memory_mb > 0:
+            items = [p for p in items if float(p.get("memory_mb", 0.0)) >= min_memory_mb]
 
         if sort_by == "process_name":
             items.sort(key=lambda x: str(x.get("process_name", "")).lower())
@@ -280,7 +322,94 @@ class ApplicationProcessMonitor:
         else:
             items.sort(key=lambda x: (float(x.get("cpu_percent", 0.0)), float(x.get("memory_mb", 0.0))), reverse=True)
 
-        return items[:limit]
+        return items[offset: offset + limit]
+
+    @staticmethod
+    def _classify_app(name: str) -> str:
+        low = (name or "").lower()
+        if any(b in low for b in ("chrome", "msedge", "firefox", "brave", "opera")):
+            return "Browser Runtime (Tab contents private)"
+        if any(b in low for b in ("code", "antigravity", "pycharm", "python", "node", "java", "docker")):
+            return "Developer / App Runtime"
+        if any(b in low for b in ("postgres", "mysqld", "mongod", "redis", "sqlservr")):
+            return "Database Engine"
+        if any(b in low for b in ("svchost", "system", "lsass", "services", "csrss", "systemd")):
+            return "OS Core / Service"
+        return "Application Process"
+
+    def get_grouped_applications(self, node_name: Optional[str] = None, search: Optional[str] = None) -> List[Dict[str, Any]]:
+        """Aggregate multi-process apps with learned rolling CPU/memory baselines and anomaly flags."""
+        procs = self.get_processes(node_name=node_name, search=search, sort_by="memory_mb", limit=1000)
+        groups: Dict[tuple, Dict[str, Any]] = {}
+        for p in procs:
+            key = (p.get("node_name", self.host_name), p.get("process_name", "unknown"))
+            g = groups.setdefault(key, {
+                "node_name": key[0],
+                "process_name": key[1],
+                "category": self._classify_app(key[1]),
+                "instance_count": 0,
+                "total_cpu_percent": 0.0,
+                "total_memory_mb": 0.0,
+                "pids": [],
+                "status": p.get("status", "running")
+            })
+            g["instance_count"] += 1
+            g["total_cpu_percent"] += float(p.get("cpu_percent", 0.0))
+            g["total_memory_mb"] += float(p.get("memory_mb", 0.0))
+            if len(g["pids"]) < 10:
+                g["pids"].append(p.get("pid"))
+
+        results = []
+        for (nname, pname), g in groups.items():
+            hist = self.get_process_history(pname, nname)
+            cpus = [float(h.get("cpu_percent", 0.0)) for h in hist]
+            mems = [float(h.get("memory_mb", 0.0)) for h in hist]
+            base_cpu = round(sum(cpus) / len(cpus), 2) if cpus else round(g["total_cpu_percent"], 2)
+            base_mem = round(sum(mems) / len(mems), 2) if mems else round(g["total_memory_mb"], 2)
+            cur_cpu = round(g["total_cpu_percent"], 2)
+            cur_mem = round(g["total_memory_mb"], 2)
+            anomalous = len(hist) >= 5 and (
+                (cur_cpu > max(15.0, base_cpu * 2.5)) or (cur_mem > max(50.0, base_mem * 1.6))
+            )
+            g["total_cpu_percent"] = cur_cpu
+            g["total_memory_mb"] = cur_mem
+            g["baseline_cpu_percent"] = base_cpu
+            g["baseline_memory_mb"] = base_mem
+            g["behavior_anomalous"] = anomalous
+            g["sample_count"] = len(hist)
+            results.append(g)
+
+        results.sort(key=lambda x: (x["total_memory_mb"], x["total_cpu_percent"]), reverse=True)
+        return results
+
+    def get_process_tree(self, node_name: Optional[str] = None) -> List[Dict[str, Any]]:
+        """Build lightweight parent->child process summary rows for tree inspection."""
+        procs = self.get_processes(node_name=node_name, sort_by="memory_mb", limit=400)
+        by_pid = {p["pid"]: p for p in procs}
+        children_map: Dict[int, List[Dict[str, Any]]] = defaultdict(list)
+        for p in procs:
+            ppid = p.get("ppid")
+            if ppid is not None and ppid in by_pid and ppid != p["pid"]:
+                children_map[ppid].append({
+                    "pid": p["pid"],
+                    "process_name": p["process_name"],
+                    "cpu_percent": p["cpu_percent"],
+                    "memory_mb": p["memory_mb"]
+                })
+        tree_nodes = []
+        for p in procs[:80]:
+            ch = children_map.get(p["pid"], [])
+            tree_nodes.append({
+                "pid": p["pid"],
+                "ppid": p.get("ppid"),
+                "process_name": p["process_name"],
+                "node_name": p["node_name"],
+                "cpu_percent": p["cpu_percent"],
+                "memory_mb": p["memory_mb"],
+                "children_count": len(ch),
+                "children": ch[:12]
+            })
+        return tree_nodes
 
     def get_process_history(self, process_name: str, node_name: Optional[str] = None) -> List[Dict[str, Any]]:
         target_node = node_name or self.host_name

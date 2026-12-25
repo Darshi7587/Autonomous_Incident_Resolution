@@ -6,7 +6,7 @@
 |---|---|---|
 | FastAPI Core, Auth/JWT/RBAC, Rate Limiter, Audit Trail | **Fully Implemented & Tested** | `STRICT_AUTH`, HS256 JWT, `/api/auth/*`, `/api/audit/`, `test_auth_rbac.py`, `test_phase2_core.py` |
 | Command Center, Incident Management, Incident Intelligence | **Fully Implemented & Tested** | Live host/OTel/DB telemetry, lifecycle state machine, WebSocket push |
-| Host & Application/Process Explorer (`psutil`) | **Implemented (Upgrading in Phase 1)** | Fixed bare-array contract bug; Phase 1 adds PPID, start time, exe path, owner, pagination, process tree, app grouping & baselines |
+| Host & Application/Process Explorer (`psutil`) | **Fully Implemented & Tested (Phase 1)** | Collects PID, PPID, start time, exe path, owner, hostname, pagination, grouped app baselines, parent-child tree & browser runtime privacy notice |
 | Distributed RIO Node Agent (`node_agent/rio_agent.py`) | **Partially Implemented (Upgrading in Phase 2)** | Token auth & heartbeat exist; fixing premature `ONLINE` on registration → `AGENT NOT CONNECTED`; adding machine ID, disk I/O, offline buffer, diagnostics |
 | Databases (PostgreSQL, MySQL, Redis, MongoDB, SQLite) & Network | **Implemented & Tested** | Read-only SQLite verified live; external DBs wait for configured instances; Phase 3 adds MSSQL + plugin registry |
 | Docker & Kubernetes Intelligence | **Implemented (Env-Dependent)** | Graceful `OFFLINE` / `DISCONNECTED` when Docker Desktop VM or cluster unavailable |

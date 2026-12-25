@@ -17,16 +17,51 @@ async def list_processes(
     search: Optional[str] = None,
     sort_by: str = "cpu_percent",
     limit: int = 300,
+    offset: int = 0,
+    status: Optional[str] = None,
+    min_memory_mb: float = 0.0,
     refresh: bool = True
 ):
     """Retrieve live running OS applications and processes (non-surveillance metrics only)."""
     if refresh and (not node_name or node_name == process_monitor.host_name):
         await asyncio.to_thread(process_monitor.collect_local_processes, 500, 2.0)
-    procs = process_monitor.get_processes(node_name=node_name, search=search, sort_by=sort_by, limit=limit)
-    if not procs and not search and not node_name:
+    procs = process_monitor.get_processes(
+        node_name=node_name, search=search, sort_by=sort_by, limit=limit,
+        status_filter=status, min_memory_mb=min_memory_mb, offset=offset
+    )
+    if not procs and not search and not status and min_memory_mb == 0 and offset == 0 and not node_name:
         await asyncio.to_thread(process_monitor.collect_local_processes, 500, 1.0)
-        procs = process_monitor.get_processes(node_name=node_name, search=search, sort_by=sort_by, limit=limit)
+        procs = process_monitor.get_processes(
+            node_name=node_name, search=search, sort_by=sort_by, limit=limit
+        )
     return procs
+
+
+@router.get("/grouped")
+async def list_grouped_applications(node_name: Optional[str] = None, search: Optional[str] = None):
+    """Group multi-instance OS applications with learned baselines and privacy-safe runtime categories."""
+    if not process_monitor.latest_processes:
+        await asyncio.to_thread(process_monitor.collect_local_processes, 500, 2.0)
+    return process_monitor.get_grouped_applications(node_name=node_name, search=search)
+
+
+@router.get("/tree")
+async def get_process_hierarchy(node_name: Optional[str] = None):
+    """Return parent-child OS process tree relationships."""
+    if not process_monitor.latest_processes:
+        await asyncio.to_thread(process_monitor.collect_local_processes, 500, 2.0)
+    return process_monitor.get_process_tree(node_name=node_name)
+
+
+@router.get("/processes/detail/{pid}")
+def get_process_detail(pid: int, node_name: Optional[str] = None):
+    """Inspect detailed telemetry, parent PID, executable path, and history for a single PID."""
+    procs = process_monitor.get_processes(node_name=node_name, limit=1000)
+    match = next((p for p in procs if int(p.get("pid", -1)) == pid), None)
+    if not match:
+        raise HTTPException(status_code=404, detail=f"Process PID {pid} not found in live snapshot")
+    hist = process_monitor.get_process_history(match["process_name"], match.get("node_name"))
+    return {**match, "history": hist}
 
 
 @router.get("/processes/{process_name}/history")

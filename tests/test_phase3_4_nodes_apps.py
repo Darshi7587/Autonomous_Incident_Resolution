@@ -55,12 +55,19 @@ def test_multi_node_and_applications():
         hist = client.get(f"/api/nodes/{test_hostname}/history").json()
         assert len(hist) >= 1
 
-        # 7. Application & Process monitoring endpoints
+        # 7. Application & Process monitoring endpoints (incl. Phase 1 grouped/tree/detail)
         procs = client.get("/api/applications/processes").json()
         assert len(procs) > 0
-        first_proc = procs[0]["process_name"]
-        phist = client.get(f"/api/applications/processes/{first_proc}/history").json()
-        assert phist["process_name"] == first_proc
+        first_proc = procs[0]
+        assert "ppid" in first_proc and "start_time" in first_proc and "hostname" in first_proc
+        grouped = client.get("/api/applications/grouped").json()
+        assert len(grouped) > 0 and "baseline_cpu_percent" in grouped[0]
+        tree = client.get("/api/applications/tree").json()
+        assert isinstance(tree, list)
+        det = client.get(f"/api/applications/processes/detail/{first_proc['pid']}").json()
+        assert det["pid"] == first_proc["pid"]
+        phist = client.get(f"/api/applications/processes/{first_proc['process_name']}/history").json()
+        assert phist["process_name"] == first_proc["process_name"]
         svcs = client.get("/api/applications/services").json()
         assert isinstance(svcs, list)
 

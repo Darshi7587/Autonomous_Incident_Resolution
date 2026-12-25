@@ -76,10 +76,21 @@ export const nexusApi = {
   deleteNode: (nodeId) => api.delete(`/nodes/${nodeId}`),
 
   // Application & OS Process Monitoring
-  getProcesses: (limit = 300, sortBy = 'cpu_percent', search = '', refresh = false) =>
+  getProcesses: (limit = 300, sortBy = 'cpu_percent', search = '', refresh = false, status = '', minMemory = 0) =>
     api.get('/applications/processes', {
-      params: { limit, sort_by: sortBy, ...(search ? { search } : {}), ...(refresh ? { refresh: true } : {}) }
+      params: {
+        limit,
+        sort_by: sortBy,
+        ...(search ? { search } : {}),
+        ...(status && status !== 'ALL' ? { status } : {}),
+        ...(minMemory > 0 ? { min_memory_mb: minMemory } : {}),
+        ...(refresh ? { refresh: true } : {})
+      }
     }),
+  getGroupedApps: (search = '') =>
+    api.get('/applications/grouped', { params: search ? { search } : {} }),
+  getProcessTree: () => api.get('/applications/tree'),
+  getProcessDetail: (pid) => api.get(`/applications/processes/detail/${pid}`),
   getProcessHistory: (processName, nodeName) =>
     api.get(`/applications/processes/${encodeURIComponent(processName)}/history`, {
       params: nodeName ? { node_name: nodeName } : {}

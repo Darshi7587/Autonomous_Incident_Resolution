@@ -31,14 +31,14 @@ export default function ChaosLab() {
 
   const loadData = async () => {
     try {
-      const [sRes, eRes, bRes] = await Promise.all([
+      const [sRes, eRes, bRes] = await Promise.allSettled([
         nexusApi.getChaosLabScenarios(),
         nexusApi.getChaosExperiments(25),
         nexusApi.getResearchBenchmark()
       ]);
-      setScenarios(sRes.data?.scenarios || []);
-      setExperiments(eRes.data?.experiments || []);
-      setBenchmark(bRes.data || null);
+      if (sRes.status === 'fulfilled') setScenarios(sRes.value.data?.scenarios || []);
+      if (eRes.status === 'fulfilled') setExperiments(eRes.value.data?.experiments || []);
+      if (bRes.status === 'fulfilled') setBenchmark(bRes.value.data || null);
     } catch (err) {
       console.error('Failed loading Chaos Lab:', err);
     }

@@ -16,6 +16,8 @@ from backend.core.security import get_current_user
 
 router = APIRouter(prefix="/integrations", tags=["Integrations Configuration & Health"])
 _STATUS_CACHE = {"ts": 0.0, "data": None}
+_STATUS_LOCK = None
+_INTEGRATIONS_DOCKER_CLIENT = DockerClient()
 
 
 def _normalize_local_probe(url: str) -> str:
@@ -41,114 +43,129 @@ def _ensure_integration_configs(db: Session):
 
 @router.get("/status")
 async def get_integrations_status(db: Session = Depends(get_db)):
-    """Execute concurrent live health probes against all configured observability, runtime, and LLM endpoints."""
+    """Execute concurrent live health probes with single-flight coalescing and bounded timeouts."""
     import asyncio
     import time
+    global _STATUS_LOCK
+    if _STATUS_LOCK is None:
+        _STATUS_LOCK = asyncio.Lock()
+
     now_ts = time.time()
-    if _STATUS_CACHE["data"] is not None and (now_ts - _STATUS_CACHE["ts"]) < 10.0:
+    if _STATUS_CACHE["data"] is not None and (now_ts - _STATUS_CACHE["ts"]) < 20.0:
         return _STATUS_CACHE["data"]
 
-    _ensure_integration_configs(db)
-    configs = {c.name: c for c in db.query(IntegrationConfig).all()}
+    async with _STATUS_LOCK:
+        now_ts = time.time()
+        if _STATUS_CACHE["data"] is not None and (now_ts - _STATUS_CACHE["ts"]) < 20.0:
+            return _STATUS_CACHE["data"]
 
-    prom_url = configs["prometheus"].endpoint_url
-    loki_url = configs["loki"].endpoint_url
-    otel_url = configs["opentelemetry"].endpoint_url
-    bb_url = configs["blackbox"].endpoint_url
-    k8s_url = configs["kubernetes"].endpoint_url
-    ollama_url = configs["ollama"].endpoint_url
+        _ensure_integration_configs(db)
+        configs = {c.name: c for c in db.query(IntegrationConfig).all()}
 
-    llm_client.ollama_url = ollama_url.rstrip("/")
+        prom_url = configs["prometheus"].endpoint_url
+        loki_url = configs["loki"].endpoint_url
+        otel_url = configs["opentelemetry"].endpoint_url
+        bb_url = configs["blackbox"].endpoint_url
+        k8s_url = configs["kubernetes"].endpoint_url
+        ollama_url = configs["ollama"].endpoint_url
 
-    prom_health, loki_health, docker_ping, otel_health, bb_health, ollama_health, k8s_health = await asyncio.gather(
-        PrometheusClient(base_url=_normalize_local_probe(prom_url), timeout=1.5).check_health(),
-        LokiClient(base_url=_normalize_local_probe(loki_url), timeout=1.5).check_health(),
-        DockerClient().ping(),
-        OpenTelemetryClient(endpoint=_normalize_local_probe(otel_url)).check_health(),
-        BlackboxProber(exporter_url=_normalize_local_probe(bb_url)).check_exporter_health(),
-        llm_client.check_ollama_health(),
-        asyncio.to_thread(KubernetesClient(api_server=None if k8s_url == "Not configured" else k8s_url).check_health)
-    )
+        llm_client.ollama_url = _normalize_local_probe(ollama_url.rstrip("/"))
 
-    items = [
-        {
-            "id": "prometheus",
-            "name": "Prometheus Monitoring Server",
-            "type": "METRICS",
-            "endpoint": prom_url,
-            "connected": prom_health.get("connected", False),
-            "status": prom_health.get("status", "UNREACHABLE"),
-            "description": "Scrapes PromQL metrics from Node Exporter, cAdvisor, and services."
-        },
-        {
-            "id": "loki",
-            "name": "Grafana Loki Log Store",
-            "type": "LOGS",
-            "endpoint": loki_url,
-            "connected": loki_health.get("connected", False),
-            "status": loki_health.get("status", "UNREACHABLE"),
-            "description": "Centralized LogQL stream indexing for containers and applications."
-        },
-        {
-            "id": "docker",
-            "name": "Docker Engine Daemon",
-            "type": "CONTAINER_RUNTIME",
-            "endpoint": configs["docker"].endpoint_url,
-            "connected": docker_ping,
-            "status": "ONLINE" if docker_ping else "OFFLINE",
-            "description": "Real-time container discovery, stats, logs, and controlled restarts."
-        },
-        {
-            "id": "opentelemetry",
-            "name": "OpenTelemetry Tracing",
-            "type": "TRACES",
-            "endpoint": otel_url,
-            "connected": otel_health.get("connected", True),
-            "status": otel_health.get("status", "IN_PROCESS_TRACING"),
-            "description": "Distributed W3C TraceContext spans and request latency tracking."
-        },
-        {
-            "id": "blackbox",
-            "name": "Blackbox & HTTP Prober",
-            "type": "SYNTHETICS",
-            "endpoint": bb_url,
-            "connected": bb_health.get("connected", False),
-            "status": bb_health.get("status", "STANDBY"),
-            "description": "HTTP availability, DNS resolution, and SSL certificate expiration probes."
-        },
-        {
-            "id": "kubernetes",
-            "name": "Kubernetes Cluster API",
-            "type": "ORCHESTRATOR",
-            "endpoint": k8s_url,
-            "connected": k8s_health.get("connected", False),
-            "status": k8s_health.get("status", "DISCONNECTED"),
-            "description": "Pod health, crash-loop detection, and node resource pressure checks."
-        },
-        {
-            "id": "ollama",
-            "name": "Ollama Local LLM Engine",
-            "type": "LOCAL_LLM",
-            "endpoint": ollama_url,
-            "connected": ollama_health.get("connected", False),
-            "status": ollama_health.get("status", "STANDBY"),
-            "models": ollama_health.get("models", []),
-            "description": f"Local LLM RCA reasoning ({len(ollama_health.get('models', []))} model(s) loaded)."
-        }
-    ]
+        async def _guarded(coro, fallback):
+            try:
+                return await asyncio.wait_for(coro, timeout=2.2)
+            except Exception:
+                return fallback
 
-    # Persist last health status
-    now = datetime.now(timezone.utc)
-    for item in items:
-        cfg = configs.get(item["id"])
-        if cfg:
-            cfg.health_status = item["status"]
-            cfg.last_health_check = now
-    db.commit()
+        prom_health, loki_health, docker_ping, otel_health, bb_health, ollama_health, k8s_health = await asyncio.gather(
+            _guarded(PrometheusClient(base_url=_normalize_local_probe(prom_url), timeout=1.5).check_health(), {"connected": False, "status": "UNREACHABLE"}),
+            _guarded(LokiClient(base_url=_normalize_local_probe(loki_url), timeout=1.5).check_health(), {"connected": False, "status": "UNREACHABLE"}),
+            _guarded(_INTEGRATIONS_DOCKER_CLIENT.ping(), False),
+            _guarded(OpenTelemetryClient(endpoint=_normalize_local_probe(otel_url)).check_health(), {"connected": True, "status": "IN_PROCESS_TRACING"}),
+            _guarded(BlackboxProber(exporter_url=_normalize_local_probe(bb_url)).check_exporter_health(), {"connected": False, "status": "STANDBY"}),
+            _guarded(llm_client.check_ollama_health(), {"connected": False, "status": "STANDBY", "models": []}),
+            _guarded(asyncio.to_thread(KubernetesClient(api_server=None if k8s_url == "Not configured" else k8s_url).check_health), {"connected": False, "status": "DISCONNECTED"})
+        )
 
-    _STATUS_CACHE["ts"] = now_ts
-    _STATUS_CACHE["data"] = items
-    return items
+        items = [
+            {
+                "id": "prometheus",
+                "name": "Prometheus Monitoring Server",
+                "type": "METRICS",
+                "endpoint": prom_url,
+                "connected": prom_health.get("connected", False),
+                "status": prom_health.get("status", "UNREACHABLE"),
+                "description": "Scrapes PromQL metrics from Node Exporter, cAdvisor, and services."
+            },
+            {
+                "id": "loki",
+                "name": "Grafana Loki Log Store",
+                "type": "LOGS",
+                "endpoint": loki_url,
+                "connected": loki_health.get("connected", False),
+                "status": loki_health.get("status", "UNREACHABLE"),
+                "description": "Centralized LogQL stream indexing for containers and applications."
+            },
+            {
+                "id": "docker",
+                "name": "Docker Engine Daemon",
+                "type": "CONTAINER_RUNTIME",
+                "endpoint": configs["docker"].endpoint_url,
+                "connected": docker_ping,
+                "status": "ONLINE" if docker_ping else "OFFLINE",
+                "description": "Real-time container discovery, stats, logs, and controlled restarts."
+            },
+            {
+                "id": "opentelemetry",
+                "name": "OpenTelemetry Tracing",
+                "type": "TRACES",
+                "endpoint": otel_url,
+                "connected": otel_health.get("connected", True),
+                "status": otel_health.get("status", "IN_PROCESS_TRACING"),
+                "description": "Distributed W3C TraceContext spans and request latency tracking."
+            },
+            {
+                "id": "blackbox",
+                "name": "Blackbox & HTTP Prober",
+                "type": "SYNTHETICS",
+                "endpoint": bb_url,
+                "connected": bb_health.get("connected", False),
+                "status": bb_health.get("status", "STANDBY"),
+                "description": "HTTP availability, DNS resolution, and SSL certificate expiration probes."
+            },
+            {
+                "id": "kubernetes",
+                "name": "Kubernetes Cluster API",
+                "type": "ORCHESTRATOR",
+                "endpoint": k8s_url,
+                "connected": k8s_health.get("connected", False),
+                "status": k8s_health.get("status", "DISCONNECTED"),
+                "description": "Pod health, crash-loop detection, and node resource pressure checks."
+            },
+            {
+                "id": "ollama",
+                "name": "Ollama Local LLM Engine",
+                "type": "LOCAL_LLM",
+                "endpoint": ollama_url,
+                "connected": ollama_health.get("connected", False),
+                "status": ollama_health.get("status", "STANDBY"),
+                "models": ollama_health.get("models", []),
+                "description": f"Local LLM RCA reasoning ({len(ollama_health.get('models', []))} model(s) loaded)."
+            }
+        ]
+
+        # Persist last health status
+        now = datetime.now(timezone.utc)
+        for item in items:
+            cfg = configs.get(item["id"])
+            if cfg:
+                cfg.health_status = item["status"]
+                cfg.last_health_check = now
+        db.commit()
+
+        _STATUS_CACHE["ts"] = time.time()
+        _STATUS_CACHE["data"] = items
+        return items
 
 
 @router.put("/{integration_id}")

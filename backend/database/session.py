@@ -1,5 +1,5 @@
 import os
-from sqlalchemy import create_engine, inspect, text
+from sqlalchemy import create_engine, inspect, text, event
 from sqlalchemy.orm import sessionmaker
 from backend.core.config import settings
 from backend.database.models import Base
@@ -22,13 +22,22 @@ def _resolve_sync_db_url(raw_url: str) -> str:
 
 
 db_url = _resolve_sync_db_url(settings.DATABASE_URL)
-connect_args = {"check_same_thread": False} if db_url.startswith("sqlite") else {}
+connect_args = {"check_same_thread": False, "timeout": 15} if db_url.startswith("sqlite") else {}
 
 engine = create_engine(
     db_url,
     connect_args=connect_args,
     pool_pre_ping=True
 )
+
+if db_url.startswith("sqlite"):
+    @event.listens_for(engine, "connect")
+    def _set_sqlite_pragmas(dbapi_connection, _connection_record):
+        cursor = dbapi_connection.cursor()
+        cursor.execute("PRAGMA journal_mode=WAL;")
+        cursor.execute("PRAGMA synchronous=NORMAL;")
+        cursor.execute("PRAGMA busy_timeout=15000;")
+        cursor.close()
 
 SessionLocal = sessionmaker(autocommit=False, autoflush=False, bind=engine)
 

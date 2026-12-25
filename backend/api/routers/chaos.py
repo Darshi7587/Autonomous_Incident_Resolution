@@ -1,3 +1,6 @@
+import os
+import json
+import threading
 from fastapi import APIRouter, Depends, HTTPException, Body
 from sqlalchemy.orm import Session
 from backend.database.session import get_db
@@ -9,6 +12,31 @@ from evaluation.run_benchmark import run_comparative_benchmark
 router = APIRouter(prefix="/chaos", tags=["Chaos Engineering & Research Evaluation"])
 
 _CACHED_BENCHMARK = None
+_BENCHMARK_LOCK = threading.Lock()
+_BENCHMARK_CACHE_FILE = os.path.abspath("./data/benchmark_cache.json")
+
+
+def _load_or_compute_benchmark(force_recompute: bool = False):
+    global _CACHED_BENCHMARK
+    with _BENCHMARK_LOCK:
+        if not force_recompute and _CACHED_BENCHMARK is not None:
+            return _CACHED_BENCHMARK
+        if not force_recompute and os.path.exists(_BENCHMARK_CACHE_FILE):
+            try:
+                with open(_BENCHMARK_CACHE_FILE, "r", encoding="utf-8") as f:
+                    _CACHED_BENCHMARK = json.load(f)
+                    return _CACHED_BENCHMARK
+            except Exception:
+                pass
+        res = run_comparative_benchmark(write_markdown=True)
+        _CACHED_BENCHMARK = res
+        try:
+            os.makedirs(os.path.dirname(_BENCHMARK_CACHE_FILE), exist_ok=True)
+            with open(_BENCHMARK_CACHE_FILE, "w", encoding="utf-8") as f:
+                json.dump(res, f)
+        except Exception:
+            pass
+        return res
 
 
 @router.get("/scenarios")
@@ -63,14 +91,9 @@ async def run_chaos_experiment(
 
 @router.get("/benchmark")
 def get_research_benchmark():
-    global _CACHED_BENCHMARK
-    if _CACHED_BENCHMARK is None:
-        _CACHED_BENCHMARK = run_comparative_benchmark(write_markdown=True)
-    return _CACHED_BENCHMARK
+    return _load_or_compute_benchmark(force_recompute=False)
 
 
 @router.post("/benchmark/run")
 def execute_research_benchmark(current_user: dict = Depends(get_current_user)):
-    global _CACHED_BENCHMARK
-    _CACHED_BENCHMARK = run_comparative_benchmark(write_markdown=True)
-    return _CACHED_BENCHMARK
+    return _load_or_compute_benchmark(force_recompute=True)

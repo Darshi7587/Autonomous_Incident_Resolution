@@ -35,12 +35,12 @@ export default function AnalyticsDashboard() {
 
   const fetchAnalytics = async () => {
     try {
-      const [res, bRes] = await Promise.all([
+      const [res, bRes] = await Promise.allSettled([
         nexusApi.getAnalytics(),
         nexusApi.getResearchBenchmark()
       ]);
-      setData(res.data);
-      setBenchmark(bRes.data);
+      if (res.status === 'fulfilled') setData(res.value.data);
+      if (bRes.status === 'fulfilled') setBenchmark(bRes.value.data);
     } catch (e) {
       console.error(e);
     } finally {

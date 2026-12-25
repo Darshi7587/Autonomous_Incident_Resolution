@@ -107,3 +107,47 @@ def add_dependency(
     db.commit()
     db.refresh(dep)
     return {"id": dep.id, "upstream_service": dep.upstream_service, "downstream_service": dep.downstream_service}
+
+
+@router.get("/simulate-failure/{node_name}")
+def simulate_digital_twin_failure(node_name: str):
+    """Simulate cascading Digital Twin failure propagation when a component degrades."""
+    from backend.rca.graph_ranker import graph_ranker
+    return graph_ranker.simulate_failure_propagation(node_name)
+
+
+@router.post("/discover-dynamic")
+def discover_dynamic_dependencies(db: Session = Depends(get_db)):
+    """Dynamically synchronize dependency edges from active DB targets and remote RIO agents."""
+    from backend.database.models import DatabaseTarget
+    import socket
+    host_name = socket.gethostname()
+    added = 0
+    for dbt in db.query(DatabaseTarget).all():
+        exists = db.query(ServiceDependency).filter(
+            ServiceDependency.upstream_service == "nexus-ai-backend",
+            ServiceDependency.downstream_service == dbt.name
+        ).first()
+        if not exists:
+            db.add(ServiceDependency(
+                upstream_service="nexus-ai-backend",
+                downstream_service=dbt.name,
+                dependency_type=dbt.db_type.upper(),
+                is_critical=True
+            ))
+            added += 1
+    for rn in db.query(InfrastructureNode).filter(InfrastructureNode.is_remote == True).all():
+        exists = db.query(ServiceDependency).filter(
+            ServiceDependency.upstream_service == rn.name,
+            ServiceDependency.downstream_service == host_name
+        ).first()
+        if not exists:
+            db.add(ServiceDependency(
+                upstream_service=rn.name,
+                downstream_service=host_name,
+                dependency_type="RIO_TELEMETRY_STREAM",
+                is_critical=False
+            ))
+            added += 1
+    db.commit()
+    return {"status": "SYNCED", "new_edges_added": added}

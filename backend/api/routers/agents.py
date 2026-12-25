@@ -8,6 +8,13 @@ router = APIRouter(prefix="/agents", tags=["AI Agent Control Center"])
 
 AGENTS_CATALOG = [
     {
+        "id": "agent-0",
+        "name": "Supervisor Agent",
+        "responsibility": "Coordinates structured specialist routing, execution SLAs, and escalation thresholds.",
+        "default_task": "Orchestrating specialist agent fleet",
+        "default_tools": ["supervisor.route_specialists", "policy.timeout_guard"]
+    },
+    {
         "id": "agent-1",
         "name": "Infrastructure Discovery Agent",
         "responsibility": "Discovers hosts, Docker containers, and active services; syncs live inventory.",
@@ -97,6 +104,13 @@ AGENTS_CATALOG = [
         "responsibility": "Compares pre/post metrics statistically and triggers automatic rollback on failure.",
         "default_task": "Verifying post-remediation recovery",
         "default_tools": ["collector.collect_snapshot", "baseline.verify"]
+    },
+    {
+        "id": "agent-14",
+        "name": "Simulation Agent",
+        "responsibility": "Simulates pre-remediation blast radius and reversibility before action execution.",
+        "default_task": "Running what-if propagation check",
+        "default_tools": ["graph_ranker.simulate_failure_propagation"]
     }
 ]
 

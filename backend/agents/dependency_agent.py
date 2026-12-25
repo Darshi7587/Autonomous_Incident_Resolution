@@ -33,14 +33,18 @@ class ServiceDependencyAgent:
         )
         blast_radius = ranking.get("blast_radius", [])
         ranked_candidates = ranking.get("ranked_candidates", [])
+        alt_hypotheses = ranking.get("alternative_hypotheses", [])
 
         top_candidate = ranked_candidates[0]["component"] if ranked_candidates else "none"
         state["blast_radius"] = blast_radius
+        state["alternative_hypotheses"] = alt_hypotheses
         state["dependency_graph"] = {
             "edges": graph,
             "affected": affected,
             "blast_radius": blast_radius,
-            "ranked_candidates": ranked_candidates
+            "ranked_candidates": ranked_candidates,
+            "alternative_hypotheses": alt_hypotheses,
+            "causal_caveat": ranking.get("causal_caveat")
         }
 
         state["agent_logs"].append({

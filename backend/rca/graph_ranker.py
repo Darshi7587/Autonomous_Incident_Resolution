@@ -94,7 +94,40 @@ class DependencyGraphRanker:
         candidates.sort(key=lambda c: c["score"], reverse=True)
         return {
             "blast_radius": sorted(blast),
-            "ranked_candidates": candidates
+            "ranked_candidates": candidates,
+            "alternative_hypotheses": candidates[1:4],
+            "causal_caveat": "Topological rank combines dependency fan-in and log/anomaly evidence; correlation alone is not proven causation without temporal or controlled validation."
+        }
+
+    def simulate_failure_propagation(self, target_node: str) -> Dict[str, Any]:
+        """
+        Digital Twin failure-propagation & pre-remediation what-if impact analysis (Part 10 & 11).
+        Computes upstream callers affected when target_node degrades without mutating production.
+        """
+        g = self.build_graph_from_db()
+        if target_node not in g:
+            return {
+                "target": target_node,
+                "exists_in_graph": False,
+                "directly_affected": [],
+                "cascading_upstream": [],
+                "downstream_dependencies": [],
+                "impact_pct": 0.0,
+                "total_nodes": g.number_of_nodes()
+            }
+        upstream = sorted(nx.ancestors(g, target_node))
+        downstream = sorted(nx.descendants(g, target_node))
+        total = max(1, g.number_of_nodes())
+        impacted = sorted(set(upstream) | {target_node})
+        return {
+            "target": target_node,
+            "exists_in_graph": True,
+            "directly_affected": [target_node],
+            "cascading_upstream": upstream,
+            "downstream_dependencies": downstream,
+            "total_impacted_nodes": len(impacted),
+            "total_nodes": total,
+            "impact_pct": round((len(impacted) / total) * 100.0, 1)
         }
 
 

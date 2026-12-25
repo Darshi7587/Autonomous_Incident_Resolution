@@ -1,5 +1,10 @@
 # RIO Changelog
 
+## Phases 6–8 (Causal RCA, Supervisor & Pre-Remediation What-If Simulation)
+- Upgraded `DependencyGraphRanker` (`backend/rca/graph_ranker.py`) with `alternative_hypotheses`, explicit `causal_caveat`, and `simulate_failure_propagation()` Digital Twin blast-radius simulation.
+- Added `SupervisorAgent` (`agent-0`) and `SimulationAgent` (`agent-14`) to the LangGraph workflow (`backend/workflows/orchestrator.py`) and `/api/agents/`.
+- Added `/api/topology/simulate-failure/{node_name}` and `/api/topology/discover-dynamic`.
+
 ## Phase 5 (RIO-MAP Predictive Intelligence Engine)
 - Implemented 5-layer `RIOMAPEngine` (`backend/detection/rio_map.py`) combining IQR/MAD, EWMA, CUSUM, `IsolationForest`, `LocalOutlierFactor(novelty=True)`, linear temporal exhaustion prediction, and composite risk calibration.
 - Exposed `GET /api/analytics/rio-map`, authored `docs/RIO_PREDICTIVE_MODEL_DESIGN.md`, and verified via `tests/test_phase5_riomap.py`.

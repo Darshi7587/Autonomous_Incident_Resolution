@@ -18,6 +18,8 @@ from backend.agents.risk_agent import SecurityRiskAgent
 from backend.agents.remediation_agent import RemediationPlanningAgent
 from backend.agents.execution_agent import AutonomousExecutionAgent
 from backend.agents.validation_agent import ValidationRecoveryAgent
+from backend.agents.supervisor_agent import SupervisorAgent
+from backend.agents.simulation_agent import SimulationAgent
 
 from backend.integrations.prometheus.client import PrometheusClient
 from backend.integrations.loki.client import LokiClient
@@ -61,7 +63,8 @@ class NexusAIOpsOrchestrator:
         self.baseline_estimator = baseline_estimator
         self.iforest_detector = iforest_detector
 
-        # 13 Specialized Agents
+        # Specialized Agents
+        self.agent_supervisor = SupervisorAgent()
         self.agent_discovery = DiscoveryAgent(docker_client)
         self.agent_monitoring = MonitoringAgent(prom_client, self.otel_client)
         self.agent_anomaly = AnomalyDetectionAgent(baseline_estimator, iforest_detector)
@@ -73,6 +76,7 @@ class NexusAIOpsOrchestrator:
         self.agent_rca = RootCauseAnalysisAgent()
         self.agent_risk = SecurityRiskAgent()
         self.agent_remediation = RemediationPlanningAgent()
+        self.agent_simulation = SimulationAgent()
         self.agent_execution = AutonomousExecutionAgent(docker_client)
         self.agent_validation = ValidationRecoveryAgent(prom_client, docker_client, baseline_estimator)
 
@@ -149,6 +153,7 @@ class NexusAIOpsOrchestrator:
     def _build_graph(self):
         graph = StateGraph(AgentWorkflowState)
 
+        graph.add_node("agent_supervisor", self._wrap_agent(self.agent_supervisor))
         graph.add_node("agent_discovery", self._wrap_agent(self.agent_discovery))
         graph.add_node("agent_monitoring", self._wrap_agent(self.agent_monitoring))
         graph.add_node("agent_anomaly", self._wrap_agent(self.agent_anomaly))
@@ -160,10 +165,12 @@ class NexusAIOpsOrchestrator:
         graph.add_node("agent_rca", self._wrap_agent(self.agent_rca))
         graph.add_node("agent_risk", self._wrap_agent(self.agent_risk))
         graph.add_node("agent_remediation", self._wrap_agent(self.agent_remediation))
+        graph.add_node("agent_simulation", self._wrap_agent(self.agent_simulation))
         graph.add_node("agent_execution", self._wrap_agent(self.agent_execution))
         graph.add_node("agent_validation", self._wrap_agent(self.agent_validation))
 
-        graph.set_entry_point("agent_discovery")
+        graph.set_entry_point("agent_supervisor")
+        graph.add_edge("agent_supervisor", "agent_discovery")
         graph.add_edge("agent_discovery", "agent_monitoring")
         graph.add_edge("agent_monitoring", "agent_anomaly")
         graph.add_edge("agent_anomaly", "agent_logs")
@@ -174,6 +181,7 @@ class NexusAIOpsOrchestrator:
         graph.add_edge("agent_rag", "agent_rca")
         graph.add_edge("agent_rca", "agent_risk")
         graph.add_edge("agent_risk", "agent_remediation")
+        graph.add_edge("agent_remediation", "agent_simulation")
 
         def check_approval_gate(state: AgentWorkflowState):
             if state.get("requires_approval") and not state.get("is_approved"):
@@ -181,7 +189,7 @@ class NexusAIOpsOrchestrator:
             return "proceed_to_execution"
 
         graph.add_conditional_edges(
-            "agent_remediation",
+            "agent_simulation",
             check_approval_gate,
             {
                 "await_approval": END,
@@ -238,6 +246,8 @@ class NexusAIOpsOrchestrator:
                 "llm_model_used": None,
                 "matched_runbooks": [],
                 "proposed_plan": None,
+                "simulation_report": None,
+                "alternative_hypotheses": [],
                 "risk_level": "MEDIUM",
                 "requires_approval": True,
                 "is_approved": False,

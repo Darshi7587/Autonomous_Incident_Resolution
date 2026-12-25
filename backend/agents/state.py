@@ -38,8 +38,10 @@ class AgentWorkflowState(TypedDict):
     # Knowledge & RAG (Agent 7)
     matched_runbooks: List[Dict[str, Any]]
 
-    # Risk & Remediation Plan (Agents 10, 11)
+    # Risk & Remediation Plan (Agents 10, 11, Simulation)
     proposed_plan: Optional[Dict[str, Any]]
+    simulation_report: Optional[Dict[str, Any]]
+    alternative_hypotheses: List[Dict[str, Any]]
     risk_level: str
     requires_approval: bool
     is_approved: bool

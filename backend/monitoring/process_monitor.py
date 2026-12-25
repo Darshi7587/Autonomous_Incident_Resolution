@@ -70,7 +70,7 @@ class ApplicationProcessMonitor:
         self._meta_cache[ct_key] = meta
         return meta
 
-    def collect_local_processes(self, limit: int = 500, min_interval: float = 2.0) -> List[Dict[str, Any]]:
+    def collect_local_processes(self, limit: int = 500, min_interval: float = 12.0) -> List[Dict[str, Any]]:
         """Sample live OS processes with CPU %, memory MB, PPID, start_time, exe_path, username, and uptime."""
         with self._collect_lock:
             now = time.time()
@@ -81,7 +81,7 @@ class ApplicationProcessMonitor:
             total_mem_mb = max(1.0, psutil.virtual_memory().total / (1024 * 1024))
             items = []
 
-            for proc in psutil.process_iter(["pid", "name", "cpu_percent", "memory_info", "status"]):
+            for proc in psutil.process_iter(["pid", "name", "cpu_percent", "memory_info"]):
                 try:
                     info = proc.info
                     name = info.get("name")
@@ -106,7 +106,7 @@ class ApplicationProcessMonitor:
                         "cpu_percent": cpu_norm,
                         "memory_mb": mem_mb,
                         "memory_percent": mem_pct,
-                        "status": info.get("status", "running"),
+                        "status": "running",
                         "start_time": meta["start_time"],
                         "uptime_seconds": uptime_sec,
                         "exe_path": meta["exe_path"],

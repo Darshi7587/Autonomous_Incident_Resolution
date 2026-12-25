@@ -233,21 +233,28 @@ def health_check():
 
 @app.get("/metrics", response_class=PlainTextResponse)
 def metrics():
-    """Real Prometheus exposition format metrics for scraping."""
-    host_m = telemetry_collector.collect_host_metrics()
+    """Real Prometheus exposition format metrics for scraping (reuses recent collector tick)."""
+    recent = telemetry_collector.get_history(limit=1)
+    if recent:
+        host_cpu = recent[-1]["cpu"]
+        host_mem = recent[-1]["memory"]
+    else:
+        host_m = telemetry_collector.collect_host_metrics()
+        host_cpu = host_m["cpu"]
+        host_mem = host_m["memory"]
     app_m = live_telemetry_store.get_snapshot(window_seconds=60)
     with SessionLocal() as db:
         active_inc = db.query(Incident).filter(Incident.status.notin_(["RESOLVED", "ROLLED_BACK"])).count()
     return (
         "# HELP nexus_ai_active_agents Number of active cognitive agents\n"
         "# TYPE nexus_ai_active_agents gauge\n"
-        "nexus_ai_active_agents 13\n"
+        "nexus_ai_active_agents 19\n"
         "# HELP nexus_host_cpu_percent Live host CPU utilization percentage\n"
         "# TYPE nexus_host_cpu_percent gauge\n"
-        f"nexus_host_cpu_percent {host_m['cpu']}\n"
+        f"nexus_host_cpu_percent {host_cpu}\n"
         "# HELP nexus_host_memory_percent Live host memory utilization percentage\n"
         "# TYPE nexus_host_memory_percent gauge\n"
-        f"nexus_host_memory_percent {host_m['memory']}\n"
+        f"nexus_host_memory_percent {host_mem}\n"
         "# HELP nexus_http_requests_total Total tracked HTTP requests\n"
         "# TYPE nexus_http_requests_total counter\n"
         f"nexus_http_requests_total {app_m['total_requests']}\n"

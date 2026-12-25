@@ -78,7 +78,7 @@ class PrometheusClient:
                 logger.error(f"Error fetching Prometheus targets: {e}")
                 return []
 
-    async def check_health(self, retries: int = 1) -> Dict[str, Any]:
+    async def check_health(self, retries: int = 1, lightweight: bool = False) -> Dict[str, Any]:
         """Verify Prometheus readiness, config load, active scrape targets, and metrics collection."""
         if not self.base_url or self.base_url.lower() == "not configured":
             return {
@@ -114,6 +114,14 @@ class PrometheusClient:
                             "resolved_url": self.base_url,
                             "status": "Degraded",
                             "diagnostic": f"Readiness endpoint returned HTTP {ready_resp.status_code}."
+                        }
+                    if lightweight:
+                        return {
+                            "connected": True,
+                            "url": self.configured_url,
+                            "resolved_url": self.base_url,
+                            "status": "Connected",
+                            "diagnostic": f"Ready at {self.base_url}"
                         }
 
                     cfg_resp, targets_resp, up_resp = await asyncio.gather(

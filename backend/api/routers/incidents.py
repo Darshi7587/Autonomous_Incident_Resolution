@@ -19,7 +19,7 @@ from backend.workflows.orchestrator import get_orchestrator
 from backend.api.websocket_hub import ws_hub
 
 router = APIRouter(prefix="/incidents", tags=["Incident Management"])
-loki_client = LokiClient()
+loki_client = LokiClient(timeout=2)
 otel_client = OpenTelemetryClient()
 
 
@@ -78,7 +78,13 @@ async def get_incident(incident_id: str, db: Session = Depends(get_db)):
     approvals = db.query(ApprovalRequest).filter(ApprovalRequest.incident_id == incident_id).order_by(ApprovalRequest.created_at.desc()).all()
 
     primary_svc = (incident.affected_resources or ["nexus-ai-backend"])[0]
-    loki_logs = await loki_client.search_errors(container=primary_svc, window_seconds=3600)
+    try:
+        loki_logs = await asyncio.wait_for(
+            loki_client.search_errors(container=primary_svc, window_seconds=1800),
+            timeout=1.5
+        )
+    except Exception:
+        loki_logs = []
     runtime_logs = real_log_buffer.get_recent(limit=25)
     combined_logs = [
         {"source": "Loki", "timestamp": l.get("timestamp_ns"), "line": l.get("line"), "labels": l.get("labels", {})}

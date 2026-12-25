@@ -67,9 +67,9 @@ class ContinuousMonitorLoop:
                         live_telemetry_store.flush_spans_to_db(db)
                 await asyncio.to_thread(_flush_spans)
 
-                # Collect live host OS processes & check watched apps every 3rd cycle (~15s) to keep GIL/event-loop responsive
-                if self._cycle_count == 1 or self._cycle_count % 3 == 0:
-                    await asyncio.to_thread(process_monitor.collect_local_processes, 500, 12.0)
+                # Collect live host OS processes & check watched apps every 4th cycle (~20s) to keep GIL/event-loop responsive
+                if self._cycle_count == 1 or self._cycle_count % 4 == 0:
+                    await asyncio.to_thread(process_monitor.collect_local_processes, 500, 15.0)
                     crashed_apps = await asyncio.to_thread(process_monitor.check_watched_applications, host_name)
                     for app_c in crashed_apps:
                         await self._handle_anomalies(

@@ -139,7 +139,7 @@ class RealTelemetryCollector:
         # Check Prometheus for live PromQL metrics (cache reachability 15s to prevent repeated timeouts when offline)
         now_ts = time.time()
         if now_ts - self._cached_prom_ts > 15.0:
-            prom_health = await PrometheusClient(timeout=1.2).check_health()
+            prom_health = await PrometheusClient(timeout=1.2).check_health(lightweight=True)
             self._cached_prom_connected = prom_health.get("connected", False)
             self._cached_prom_ts = now_ts
         prom_connected = self._cached_prom_connected

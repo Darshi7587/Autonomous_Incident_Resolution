@@ -57,9 +57,19 @@ export default function IncidentIntelligence() {
   };
 
   useEffect(() => {
-    fetchIncidentDetails();
-    const interval = setInterval(fetchIncidentDetails, 6000);
-    return () => clearInterval(interval);
+    let active = true;
+    let timerId = null;
+    const poll = async () => {
+      await fetchIncidentDetails();
+      if (active) {
+        timerId = setTimeout(poll, 8000);
+      }
+    };
+    poll();
+    return () => {
+      active = false;
+      if (timerId) clearTimeout(timerId);
+    };
   }, [incidentId]);
 
   const handleRunInvestigation = async () => {

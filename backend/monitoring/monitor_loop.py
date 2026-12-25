@@ -67,7 +67,7 @@ class ContinuousMonitorLoop:
                 await asyncio.to_thread(_flush_spans)
 
                 # Collect live host OS processes & check watched critical apps off the asyncio event loop
-                await asyncio.to_thread(process_monitor.collect_local_processes, 50)
+                await asyncio.to_thread(process_monitor.collect_local_processes, 500)
                 crashed_apps = await asyncio.to_thread(process_monitor.check_watched_applications, host_name)
                 for app_c in crashed_apps:
                     await self._handle_anomalies(

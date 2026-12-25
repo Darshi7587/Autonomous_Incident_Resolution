@@ -1,3 +1,4 @@
+import asyncio
 from typing import Optional
 from fastapi import APIRouter, Depends, Body, HTTPException
 from sqlalchemy.orm import Session
@@ -11,13 +12,20 @@ router = APIRouter(prefix="/applications", tags=["Application & Process Monitori
 
 
 @router.get("/processes")
-def list_processes(node_name: Optional[str] = None, search: Optional[str] = None):
+async def list_processes(
+    node_name: Optional[str] = None,
+    search: Optional[str] = None,
+    sort_by: str = "cpu_percent",
+    limit: int = 300,
+    refresh: bool = True
+):
     """Retrieve live running OS applications and processes (non-surveillance metrics only)."""
-    procs = process_monitor.get_processes(node_name=node_name, search=search)
+    if refresh and (not node_name or node_name == process_monitor.host_name):
+        await asyncio.to_thread(process_monitor.collect_local_processes, 500)
+    procs = process_monitor.get_processes(node_name=node_name, search=search, sort_by=sort_by, limit=limit)
     if not procs and not node_name:
-        procs = process_monitor.collect_local_processes(limit=50)
-        if search:
-            procs = [p for p in procs if search.lower() in p["process_name"].lower()]
+        await asyncio.to_thread(process_monitor.collect_local_processes, 500)
+        procs = process_monitor.get_processes(node_name=node_name, search=search, sort_by=sort_by, limit=limit)
     return procs
 
 
@@ -32,11 +40,11 @@ def get_process_resource_history(process_name: str, node_name: Optional[str] = N
 
 
 @router.get("/services")
-def list_os_services(node_name: Optional[str] = None):
+async def list_os_services(node_name: Optional[str] = None):
     """Retrieve OS background services (Windows Services / Linux systemd units)."""
     svcs = process_monitor.get_services(node_name=node_name)
     if not svcs and not node_name:
-        svcs = process_monitor.collect_local_services(limit=40)
+        svcs = await asyncio.to_thread(process_monitor.collect_local_services, 40)
     return svcs
 
 

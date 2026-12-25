@@ -44,7 +44,10 @@ export default function LiveInfrastructure() {
         nexusApi.getKubernetesPods()
       ]);
       if (results[0].status === 'fulfilled') setNodes(results[0].value.data || []);
-      if (results[1].status === 'fulfilled') setRegisteredNodes(results[1].value.data?.nodes || []);
+      if (results[1].status === 'fulfilled') {
+        const regData = results[1].value.data;
+        setRegisteredNodes(Array.isArray(regData) ? regData : (regData?.nodes || []));
+      }
       if (results[2].status === 'fulfilled') setHostLive(results[2].value.data || null);
       if (results[3].status === 'fulfilled') setContainers(results[3].value.data || []);
       if (results[4].status === 'fulfilled') setEndpoints(results[4].value.data || []);
@@ -61,11 +64,11 @@ export default function LiveInfrastructure() {
     if (!newNodeName.trim()) return;
     try {
       const res = await nexusApi.registerNode({
-        name: newNodeName.trim(),
+        hostname: newNodeName.trim(),
         ip_address: newNodeIp.trim() || '127.0.0.1',
         os_platform: newNodeOs
       });
-      setIssuedToken({ node: res.data?.name, token: res.data?.node_token });
+      setIssuedToken({ node: res.data?.hostname || newNodeName.trim(), token: res.data?.node_token });
       setNewNodeName('');
       setNewNodeIp('');
       addNotification({
@@ -88,7 +91,8 @@ export default function LiveInfrastructure() {
   const handleInspectNode = async (nodeName) => {
     try {
       const res = await nexusApi.getNodeHistory(nodeName, 20);
-      setSelectedNodeHistory({ name: nodeName, points: res.data?.history || [] });
+      const pts = Array.isArray(res.data) ? res.data : (res.data?.history || []);
+      setSelectedNodeHistory({ name: nodeName, points: pts });
     } catch (err) {
       console.error(err);
     }
@@ -491,7 +495,7 @@ export default function LiveInfrastructure() {
             <div className="flex flex-wrap gap-2">
               {selectedNodeHistory.points.slice(0, 6).map((pt, i) => (
                 <span key={i} className="px-2 py-1 rounded bg-slate-900 border border-slate-800 text-[10px]">
-                  {new Date(pt.timestamp).toLocaleTimeString()} • CPU {pt.cpu_pct}% • MEM {pt.memory_pct}%
+                  {pt.time || new Date(pt.timestamp).toLocaleTimeString()} • CPU {pt.cpu ?? pt.cpu_pct}% • MEM {pt.memory ?? pt.memory_pct}%
                 </span>
               ))}
               {selectedNodeHistory.points.length === 0 && <span className="text-slate-500">No historical snapshots stored yet.</span>}

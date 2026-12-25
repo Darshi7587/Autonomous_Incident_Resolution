@@ -1,4 +1,4 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useRef } from 'react';
 import {
   Cpu,
   Activity,
@@ -7,7 +7,10 @@ import {
   Plus,
   Trash2,
   Terminal,
-  Clock
+  Clock,
+  Search,
+  AlertCircle,
+  Server
 } from 'lucide-react';
 import {
   ResponsiveContainer,
@@ -21,65 +24,110 @@ import {
 import { nexusApi } from '../services/api';
 import { useApp } from '../context/AppContext';
 
+function formatUptime(seconds) {
+  const sec = Math.max(0, Math.floor(seconds || 0));
+  if (sec < 60) return `${sec}s`;
+  const mins = Math.floor(sec / 60);
+  if (mins < 60) return `${mins}m ${sec % 60}s`;
+  const hrs = Math.floor(mins / 60);
+  if (hrs < 24) return `${hrs}h ${mins % 60}m`;
+  const days = Math.floor(hrs / 24);
+  return `${days}d ${hrs % 24}h`;
+}
+
 export default function ApplicationExplorer() {
   const [processes, setProcesses] = useState([]);
   const [services, setServices] = useState([]);
   const [watched, setWatched] = useState([]);
   const [selectedProcess, setSelectedProcess] = useState(null);
+  const [selectedNode, setSelectedNode] = useState(null);
   const [history, setHistory] = useState([]);
   const [sortBy, setSortBy] = useState('cpu_percent');
+  const [searchQuery, setSearchQuery] = useState('');
   const [loading, setLoading] = useState(true);
+  const [errorMsg, setErrorMsg] = useState(null);
   const [newAppName, setNewAppName] = useState('');
   const [newHostName, setNewHostName] = useState('');
   const { addNotification } = useApp();
 
+  const selectedRef = useRef({ process: null, node: null });
+  selectedRef.current = { process: selectedProcess, node: selectedNode };
+
+  const fetchProcessHistory = async (procName, nodeName) => {
+    if (!procName) return;
+    try {
+      const res = await nexusApi.getProcessHistory(procName, nodeName);
+      const rawHist = Array.isArray(res.data) ? res.data : (res.data?.history || []);
+      const samples = rawHist.map((pt) => ({
+        time: pt.time || (pt.timestamp ? new Date(pt.timestamp).toLocaleTimeString() : ''),
+        cpu: pt.cpu_percent ?? 0,
+        memory: pt.memory_mb ?? 0
+      }));
+      setHistory(samples);
+    } catch (err) {
+      console.error('Failed loading process history:', err);
+    }
+  };
+
   const fetchAll = async () => {
     try {
+      setErrorMsg(null);
       const [pRes, sRes, wRes] = await Promise.all([
-        nexusApi.getProcesses(40, sortBy),
+        nexusApi.getProcesses(300, sortBy, searchQuery),
         nexusApi.getServices(50),
         nexusApi.getWatchedApps()
       ]);
-      const plist = pRes.data?.processes || [];
+
+      const plist = Array.isArray(pRes.data) ? pRes.data : (pRes.data?.processes || []);
+      const slist = Array.isArray(sRes.data) ? sRes.data : (sRes.data?.services || []);
+      const wlist = Array.isArray(wRes.data) ? wRes.data : (wRes.data?.watched_applications || []);
+
       setProcesses(plist);
-      setServices(sRes.data?.services || []);
-      setWatched(wRes.data?.watched_applications || []);
-      if (!selectedProcess && plist.length > 0) {
-        setSelectedProcess(plist[0].name);
+      setServices(slist);
+      setWatched(wlist);
+
+      let activeProc = selectedRef.current.process;
+      let activeNode = selectedRef.current.node;
+
+      if (!activeProc && plist.length > 0) {
+        activeProc = plist[0].process_name;
+        activeNode = plist[0].node_name;
+        setSelectedProcess(activeProc);
+        setSelectedNode(activeNode);
+      }
+
+      if (activeProc) {
+        await fetchProcessHistory(activeProc, activeNode);
       }
     } catch (err) {
       console.error('Failed to load application telemetry:', err);
+      setErrorMsg(err.response?.data?.detail || err.message || 'Failed to fetch OS process telemetry');
     } finally {
       setLoading(false);
     }
   };
 
-  const fetchProcessHistory = async (procName) => {
-    if (!procName) return;
-    try {
-      const res = await nexusApi.getProcessHistory(procName);
-      const samples = (res.data?.history || []).map((pt) => ({
-        time: new Date(pt.timestamp).toLocaleTimeString(),
-        cpu: pt.cpu_percent,
-        memory: pt.memory_mb
-      }));
-      setHistory(samples);
-    } catch (err) {
-      console.error(err);
-    }
+  useEffect(() => {
+    let active = true;
+    let timerId = null;
+    const poll = async () => {
+      await fetchAll();
+      if (active) {
+        timerId = setTimeout(poll, 5000);
+      }
+    };
+    poll();
+    return () => {
+      active = false;
+      if (timerId) clearTimeout(timerId);
+    };
+  }, [sortBy, searchQuery]);
+
+  const handleSelectProcess = (p) => {
+    setSelectedProcess(p.process_name);
+    setSelectedNode(p.node_name);
+    fetchProcessHistory(p.process_name, p.node_name);
   };
-
-  useEffect(() => {
-    fetchAll();
-    const timer = setInterval(fetchAll, 6000);
-    return () => clearInterval(timer);
-  }, [sortBy]);
-
-  useEffect(() => {
-    if (selectedProcess) {
-      fetchProcessHistory(selectedProcess);
-    }
-  }, [selectedProcess]);
 
   const handleAddWatched = async (e) => {
     e.preventDefault();
@@ -131,7 +179,17 @@ export default function ApplicationExplorer() {
           </p>
         </div>
 
-        <div className="flex items-center gap-2">
+        <div className="flex flex-wrap items-center gap-2">
+          <div className="relative">
+            <Search className="w-3.5 h-3.5 text-slate-400 absolute left-3 top-2.5" />
+            <input
+              type="text"
+              value={searchQuery}
+              onChange={(e) => setSearchQuery(e.target.value)}
+              placeholder="Search process, PID, host..."
+              className="pl-8 pr-3 py-2 rounded-lg bg-slate-900 border border-slate-700 text-xs text-slate-100 w-52"
+            />
+          </div>
           <select
             value={sortBy}
             onChange={(e) => setSortBy(e.target.value)}
@@ -139,6 +197,9 @@ export default function ApplicationExplorer() {
           >
             <option value="cpu_percent">Sort: Top CPU</option>
             <option value="memory_mb">Sort: Top Memory</option>
+            <option value="process_name">Sort: Process Name</option>
+            <option value="pid">Sort: PID</option>
+            <option value="uptime_seconds">Sort: Uptime</option>
           </select>
           <button
             onClick={fetchAll}
@@ -150,15 +211,27 @@ export default function ApplicationExplorer() {
         </div>
       </div>
 
+      {errorMsg && (
+        <div className="p-4 rounded-xl bg-rose-950/30 border border-rose-700/50 text-xs text-rose-200 flex items-center gap-2.5 font-mono">
+          <AlertCircle className="w-4 h-4 text-rose-400 shrink-0" />
+          <span>{errorMsg}</span>
+        </div>
+      )}
+
       {/* Selected Process Resource History Chart */}
       <div className="nexus-card p-6">
         <div className="flex items-center justify-between mb-4">
           <div>
             <h2 className="text-sm font-semibold text-slate-200 flex items-center gap-2">
               <Activity className="w-4 h-4 text-cyan-400" />
-              Resource Consumption History: <span className="font-mono text-cyan-300">{selectedProcess || 'None Selected'}</span>
+              Resource Consumption History:{' '}
+              <span className="font-mono text-cyan-300">
+                {selectedProcess ? `${selectedProcess}${selectedNode ? ` (${selectedNode})` : ''}` : 'None Selected'}
+              </span>
             </h2>
-            <p className="text-xs text-slate-400 mt-0.5">Select any running process row below to inspect its rolling CPU (%) and Memory (MB) trend.</p>
+            <p className="text-xs text-slate-400 mt-0.5">
+              Aggregated CPU (%) and Memory (MB) across active instances of the selected process (auto-updates every 5s).
+            </p>
           </div>
           <span className="text-[11px] font-mono text-slate-500">{history.length} sample(s)</span>
         </div>
@@ -177,7 +250,7 @@ export default function ApplicationExplorer() {
             </ResponsiveContainer>
           ) : (
             <div className="h-full flex items-center justify-center text-xs font-mono text-slate-500">
-              Collecting rolling samples for {selectedProcess || 'process'} — check again in a few seconds.
+              Collecting rolling samples for {selectedProcess || 'process'} — updating automatically.
             </div>
           )}
         </div>
@@ -190,13 +263,15 @@ export default function ApplicationExplorer() {
             <h3 className="text-sm font-semibold text-slate-200 flex items-center gap-2">
               <Cpu className="w-4 h-4 text-blue-400" /> Running Processes ({processes.length})
             </h3>
+            <span className="text-[11px] font-mono text-slate-400">Live Windows/Linux OS Process Table</span>
           </div>
-          <div className="overflow-x-auto max-h-[420px]">
+          <div className="overflow-x-auto max-h-[460px]">
             <table className="w-full text-left text-xs">
               <thead className="bg-slate-900/90 text-slate-400 font-mono uppercase text-[11px] sticky top-0">
                 <tr>
                   <th className="py-2.5 px-4">PID</th>
-                  <th className="py-2.5 px-4">Application</th>
+                  <th className="py-2.5 px-4">Process Name</th>
+                  <th className="py-2.5 px-4">Host</th>
                   <th className="py-2.5 px-4">CPU %</th>
                   <th className="py-2.5 px-4">Memory (MB)</th>
                   <th className="py-2.5 px-4">Status</th>
@@ -206,26 +281,32 @@ export default function ApplicationExplorer() {
               <tbody className="divide-y divide-slate-800/60">
                 {processes.map((p) => (
                   <tr
-                    key={`${p.pid}-${p.name}`}
-                    onClick={() => setSelectedProcess(p.name)}
+                    key={`${p.node_name}-${p.pid}-${p.process_name}`}
+                    onClick={() => handleSelectProcess(p)}
                     className={`cursor-pointer hover:bg-slate-800/40 transition-colors ${
-                      selectedProcess === p.name ? 'bg-blue-950/30 border-l-2 border-blue-400' : ''
+                      selectedProcess === p.process_name ? 'bg-blue-950/30 border-l-2 border-blue-400' : ''
                     }`}
                   >
                     <td className="py-2.5 px-4 font-mono text-slate-400">{p.pid}</td>
-                    <td className="py-2.5 px-4 font-mono font-medium text-slate-200">{p.name}</td>
+                    <td className="py-2.5 px-4 font-mono font-medium text-slate-200">{p.process_name}</td>
+                    <td className="py-2.5 px-4 font-mono text-slate-400">
+                      <span className="inline-flex items-center gap-1">
+                        <Server className="w-3 h-3 text-slate-500" />
+                        {p.node_name}
+                      </span>
+                    </td>
                     <td className="py-2.5 px-4 font-mono text-cyan-300">{p.cpu_percent}%</td>
                     <td className="py-2.5 px-4 font-mono text-emerald-300">{p.memory_mb} MB</td>
                     <td className="py-2.5 px-4 font-mono text-slate-300">{p.status}</td>
                     <td className="py-2.5 px-4 font-mono text-slate-400 flex items-center gap-1">
-                      <Clock className="w-3 h-3" /> {Math.round((p.uptime_seconds || 0) / 60)}m
+                      <Clock className="w-3 h-3" /> {formatUptime(p.uptime_seconds)}
                     </td>
                   </tr>
                 ))}
                 {processes.length === 0 && (
                   <tr>
-                    <td colSpan="6" className="py-8 text-center font-mono text-slate-500">
-                      {loading ? 'Collecting OS process inventory...' : 'No process telemetry available.'}
+                    <td colSpan="7" className="py-8 text-center font-mono text-slate-500">
+                      {loading ? 'Collecting OS process inventory...' : 'No matching running processes found.'}
                     </td>
                   </tr>
                 )}
@@ -243,7 +324,7 @@ export default function ApplicationExplorer() {
             <form onSubmit={handleAddWatched} className="space-y-2.5">
               <input
                 type="text"
-                placeholder="Process name (e.g. python.exe, postgres)"
+                placeholder="Process name (e.g. notepad.exe, msedge.exe)"
                 value={newAppName}
                 onChange={(e) => setNewAppName(e.target.value)}
                 className="w-full px-3 py-2 rounded-lg bg-slate-900 border border-slate-700 text-xs text-slate-100"
@@ -270,7 +351,9 @@ export default function ApplicationExplorer() {
                 <div key={w.id} className="py-2 flex items-center justify-between gap-2">
                   <div>
                     <div className="text-slate-200 font-semibold">{w.process_name}</div>
-                    <div className="text-[10px] text-slate-400">{w.node_name} • {w.last_status}</div>
+                    <div className="text-[10px] text-slate-400">
+                      {w.node_name || 'any host'} • {w.last_known_status}
+                    </div>
                   </div>
                   <button onClick={() => handleDeleteWatched(w.id)} className="text-slate-500 hover:text-rose-400">
                     <Trash2 className="w-3.5 h-3.5" />

@@ -76,8 +76,14 @@ export const nexusApi = {
   deleteNode: (nodeId) => api.delete(`/nodes/${nodeId}`),
 
   // Application & OS Process Monitoring
-  getProcesses: (limit = 40, sortBy = 'cpu_percent') => api.get('/applications/processes', { params: { limit, sort_by: sortBy } }),
-  getProcessHistory: (processName) => api.get(`/applications/processes/${encodeURIComponent(processName)}/history`),
+  getProcesses: (limit = 300, sortBy = 'cpu_percent', search = '') =>
+    api.get('/applications/processes', {
+      params: { limit, sort_by: sortBy, ...(search ? { search } : {}) }
+    }),
+  getProcessHistory: (processName, nodeName) =>
+    api.get(`/applications/processes/${encodeURIComponent(processName)}/history`, {
+      params: nodeName ? { node_name: nodeName } : {}
+    }),
   getServices: (limit = 50) => api.get('/applications/services', { params: { limit } }),
   getWatchedApps: () => api.get('/applications/watched'),
   addWatchedApp: (payload) => api.post('/applications/watched', payload),
@@ -92,8 +98,9 @@ export const nexusApi = {
   // Network Intelligence & Diagnostics
   getNetworkInterfaces: () => api.get('/network/interfaces'),
   getNetworkProbes: (limit = 30) => api.get('/network/probes', { params: { limit } }),
-  runNetworkProbe: (payload) => api.post('/network/probe', payload),
-  runTraceroute: (host, maxHops = 12) => api.post('/network/traceroute', { host, max_hops: maxHops }),
+  runNetworkProbe: (payload) =>
+    api.post('/network/probe', { target_host: payload.target_host || payload.target, port: payload.port || 80 }),
+  runTraceroute: (host) => api.post('/network/traceroute', { target_host: host }),
 
   // Isolated Chaos Lab & Research Benchmark
   getChaosLabScenarios: () => api.get('/chaos/scenarios'),

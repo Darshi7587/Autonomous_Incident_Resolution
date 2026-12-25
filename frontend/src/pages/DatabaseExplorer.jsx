@@ -30,7 +30,7 @@ export default function DatabaseExplorer() {
   const fetchDatabases = async () => {
     try {
       const res = await nexusApi.getDatabases();
-      setTargets(res.data?.databases || []);
+      setTargets(Array.isArray(res.data) ? res.data : (res.data?.databases || []));
     } catch (err) {
       console.error('Failed to fetch database targets:', err);
     } finally {
@@ -163,14 +163,14 @@ export default function DatabaseExplorer() {
               </div>
               <div>
                 <div className="text-[10px] text-slate-500">Size</div>
-                <div className="text-slate-200">{db.storage_size_mb != null ? `${db.storage_size_mb} MB` : 'N/A'}</div>
+                <div className="text-slate-200">{db.storage_mb != null ? `${db.storage_mb} MB` : 'N/A'}</div>
               </div>
             </div>
 
-            {db.error_message && (
+            {(db.error_message || db.details?.error) && (
               <div className="text-[11px] font-mono text-rose-300 bg-rose-950/30 border border-rose-800/50 rounded p-2 flex items-start gap-2">
                 <AlertTriangle className="w-3.5 h-3.5 shrink-0 mt-0.5" />
-                <span className="break-all">{db.error_message}</span>
+                <span className="break-all">{db.error_message || db.details?.error}</span>
               </div>
             )}
 

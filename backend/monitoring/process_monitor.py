@@ -28,7 +28,7 @@ class ApplicationProcessMonitor:
         self.latest_services: Dict[str, List[Dict[str, Any]]] = {}
         self.host_name = socket.gethostname()
 
-    def collect_local_processes(self, limit: int = 50) -> List[Dict[str, Any]]:
+    def collect_local_processes(self, limit: int = 500) -> List[Dict[str, Any]]:
         """Sample live OS processes with CPU %, memory MB, status, uptime, and thread count."""
         now = time.time()
         cpu_count = max(1, psutil.cpu_count(logical=True) or 1)
@@ -38,7 +38,8 @@ class ApplicationProcessMonitor:
             try:
                 info = proc.info
                 name = info.get("name")
-                if not name or info.get("pid") == 0:
+                pid = info.get("pid")
+                if not name or pid is None:
                     continue
                 mem_info = info.get("memory_info")
                 mem_mb = round((mem_info.rss / (1024 * 1024)), 2) if mem_info else 0.0
@@ -49,7 +50,8 @@ class ApplicationProcessMonitor:
 
                 items.append({
                     "node_name": self.host_name,
-                    "pid": info["pid"],
+                    "hostname": self.host_name,
+                    "pid": pid,
                     "process_name": name,
                     "cpu_percent": cpu_norm,
                     "memory_mb": mem_mb,
@@ -61,14 +63,14 @@ class ApplicationProcessMonitor:
             except (psutil.NoSuchProcess, psutil.AccessDenied, psutil.ZombieProcess):
                 continue
 
-        # Sort by memory + CPU consumption descending
-        items.sort(key=lambda x: (x["memory_mb"], x["cpu_percent"]), reverse=True)
+        # Sort by CPU then memory consumption descending; store full live inventory
+        items.sort(key=lambda x: (x["cpu_percent"], x["memory_mb"]), reverse=True)
         top_items = items[:limit]
 
         now_iso = datetime.now(timezone.utc).isoformat()
         now_time = datetime.now(timezone.utc).strftime("%H:%M:%S")
 
-        # Aggregate by process_name for multi-process apps (e.g. chrome, python, code)
+        # Aggregate by process_name for multi-process apps (e.g. chrome, python, code, msedge)
         agg: Dict[str, Dict[str, Any]] = {}
         for p in items:
             pname = p["process_name"]
@@ -80,7 +82,7 @@ class ApplicationProcessMonitor:
             agg[pname]["instances"] += 1
 
         with self._lock:
-            self.latest_processes[self.host_name] = top_items
+            self.latest_processes[self.host_name] = items
             for pname, vals in agg.items():
                 key = f"{self.host_name}:{pname.lower()}"
                 self.process_history[key].append({
@@ -220,7 +222,13 @@ class ApplicationProcessMonitor:
             db.commit()
         return crashed
 
-    def get_processes(self, node_name: Optional[str] = None, search: Optional[str] = None) -> List[Dict[str, Any]]:
+    def get_processes(
+        self,
+        node_name: Optional[str] = None,
+        search: Optional[str] = None,
+        sort_by: str = "cpu_percent",
+        limit: int = 300
+    ) -> List[Dict[str, Any]]:
         with self._lock:
             if node_name:
                 items = list(self.latest_processes.get(node_name, []))
@@ -228,9 +236,26 @@ class ApplicationProcessMonitor:
                 items = [p for plist in self.latest_processes.values() for p in plist]
 
         if search:
-            q = search.lower()
-            items = [p for p in items if q in str(p.get("process_name", "")).lower()]
-        return items
+            q = search.lower().strip()
+            items = [
+                p for p in items
+                if q in str(p.get("process_name", "")).lower()
+                or q in str(p.get("pid", ""))
+                or q in str(p.get("node_name", "")).lower()
+            ]
+
+        if sort_by == "process_name":
+            items.sort(key=lambda x: str(x.get("process_name", "")).lower())
+        elif sort_by == "pid":
+            items.sort(key=lambda x: int(x.get("pid", 0)))
+        elif sort_by == "uptime_seconds":
+            items.sort(key=lambda x: float(x.get("uptime_seconds", 0.0)), reverse=True)
+        elif sort_by == "memory_mb":
+            items.sort(key=lambda x: (float(x.get("memory_mb", 0.0)), float(x.get("cpu_percent", 0.0))), reverse=True)
+        else:
+            items.sort(key=lambda x: (float(x.get("cpu_percent", 0.0)), float(x.get("memory_mb", 0.0))), reverse=True)
+
+        return items[:limit]
 
     def get_process_history(self, process_name: str, node_name: Optional[str] = None) -> List[Dict[str, Any]]:
         target_node = node_name or self.host_name

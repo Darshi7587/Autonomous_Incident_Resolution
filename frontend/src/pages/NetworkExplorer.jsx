@@ -25,8 +25,8 @@ export default function NetworkExplorer() {
         nexusApi.getNetworkInterfaces(),
         nexusApi.getNetworkProbes(25)
       ]);
-      setInterfaces(ifRes.data?.interfaces || []);
-      setProbes(prRes.data?.probes || []);
+      setInterfaces(Array.isArray(ifRes.data) ? ifRes.data : (ifRes.data?.interfaces || []));
+      setProbes(Array.isArray(prRes.data) ? prRes.data : (prRes.data?.probes || []));
     } catch (err) {
       console.error('Failed loading network telemetry:', err);
     }
@@ -42,13 +42,13 @@ export default function NetworkExplorer() {
     setProbing(true);
     try {
       const res = await nexusApi.runNetworkProbe({
-        target: targetHost.trim(),
+        target_host: targetHost.trim(),
         port: targetPort ? parseInt(targetPort, 10) : 80
       });
       addNotification({
-        type: res.data?.tcp_reachable || res.data?.icmp_reachable ? 'success' : 'warning',
+        type: res.data?.reachable ? 'success' : 'warning',
         title: `Network Probe: ${targetHost}`,
-        message: `DNS=${res.data?.dns_ok} • ICMP=${res.data?.icmp_latency_ms ?? 'N/A'}ms • TCP=${res.data?.tcp_reachable}`,
+        message: `DNS=${res.data?.dns_tcp?.dns_resolved} • Latency=${res.data?.ping?.avg_latency_ms ?? res.data?.dns_tcp?.tcp_latency_ms ?? 'N/A'}ms • TCP=${res.data?.dns_tcp?.tcp_connected}`,
         timestamp: new Date().toLocaleTimeString()
       });
       await fetchNetwork();
@@ -155,10 +155,10 @@ export default function NetworkExplorer() {
         </h2>
         <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
           {interfaces.map((iface) => (
-            <div key={iface.name} className="nexus-card p-4 space-y-2">
+            <div key={iface.interface || iface.name} className="nexus-card p-4 space-y-2">
               <div className="flex items-center justify-between">
                 <span className="text-xs font-bold text-slate-100 flex items-center gap-2">
-                  <Wifi className="w-3.5 h-3.5 text-cyan-400" /> {iface.name}
+                  <Wifi className="w-3.5 h-3.5 text-cyan-400" /> {iface.interface || iface.name}
                 </span>
                 <span className={`text-[10px] font-mono px-2 py-0.5 rounded-full border ${
                   iface.is_up ? 'bg-emerald-500/10 text-emerald-400 border-emerald-500/20' : 'bg-slate-800 text-slate-400 border-slate-700'
@@ -167,10 +167,10 @@ export default function NetworkExplorer() {
                 </span>
               </div>
               <div className="text-[11px] font-mono text-slate-400">
-                IPv4: {(iface.ipv4_addresses || []).join(', ') || 'none'}
+                IPv4: {iface.ipv4 || (iface.ipv4_addresses || []).join(', ') || 'none'}
               </div>
               <div className="text-[10px] font-mono text-slate-500">
-                RX {iface.bytes_recv_mb} MB • TX {iface.bytes_sent_mb} MB • Drops {iface.drop_in + iface.drop_out}
+                RX {iface.bytes_recv_mb} MB • TX {iface.bytes_sent_mb} MB • Drops {(iface.dropin || 0) + (iface.dropout || 0)}
               </div>
             </div>
           ))}
@@ -199,12 +199,12 @@ export default function NetworkExplorer() {
             <tbody className="divide-y divide-slate-800/60 font-mono">
               {probes.map((p) => (
                 <tr key={p.id}>
-                  <td className="py-2.5 px-4 text-slate-200">{p.target}</td>
+                  <td className="py-2.5 px-4 text-slate-200">{p.target_host || p.target}</td>
                   <td className="py-2.5 px-4">{p.dns_resolved ? 'OK' : 'FAIL'}</td>
-                  <td className="py-2.5 px-4">{p.tcp_reachable ? 'OPEN' : 'CLOSED'}</td>
-                  <td className="py-2.5 px-4 text-cyan-300">{p.latency_ms != null ? `${p.latency_ms} ms` : 'N/A'}</td>
+                  <td className="py-2.5 px-4">{p.tcp_connected ? 'OPEN' : 'CLOSED'}</td>
+                  <td className="py-2.5 px-4 text-cyan-300">{p.avg_latency_ms != null ? `${p.avg_latency_ms} ms` : 'N/A'}</td>
                   <td className="py-2.5 px-4">{p.packet_loss_pct != null ? `${p.packet_loss_pct}%` : 'N/A'}</td>
-                  <td className="py-2.5 px-4 text-slate-500">{p.timestamp ? new Date(p.timestamp).toLocaleTimeString() : ''}</td>
+                  <td className="py-2.5 px-4 text-slate-500">{p.last_checked ? new Date(p.last_checked).toLocaleTimeString() : ''}</td>
                 </tr>
               ))}
               {probes.length === 0 && (

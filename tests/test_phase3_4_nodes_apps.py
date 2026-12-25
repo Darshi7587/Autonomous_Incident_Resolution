@@ -28,6 +28,10 @@ def test_multi_node_and_applications():
         node_token = reg.json()["node_token"]
         assert node_token.startswith("rio_node_")
 
+        # 2b. Verify newly registered node starts as AGENT NOT CONNECTED until handshake
+        pre_nodes = client.get("/api/nodes/").json()
+        assert any(n["name"] == test_hostname and n["status"] == "AGENT NOT CONNECTED" for n in pre_nodes)
+
         # 3. Verify unauthenticated telemetry push is rejected (401)
         unauth = client.post("/api/nodes/telemetry", json={"cpu_pct": 10, "memory_pct": 20, "disk_pct": 30})
         assert unauth.status_code == 401

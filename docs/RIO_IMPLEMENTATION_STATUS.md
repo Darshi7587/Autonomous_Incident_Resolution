@@ -1,0 +1,19 @@
+# RIO Implementation Status & Phase 0 Audit Inventory
+
+> Honest engineering classification across the existing repository. Updated at every phase.
+
+| Component / Module | Classification | Notes & Verified Evidence |
+|---|---|---|
+| FastAPI Core, Auth/JWT/RBAC, Rate Limiter, Audit Trail | **Fully Implemented & Tested** | `STRICT_AUTH`, HS256 JWT, `/api/auth/*`, `/api/audit/`, `test_auth_rbac.py`, `test_phase2_core.py` |
+| Command Center, Incident Management, Incident Intelligence | **Fully Implemented & Tested** | Live host/OTel/DB telemetry, lifecycle state machine, WebSocket push |
+| Host & Application/Process Explorer (`psutil`) | **Implemented (Upgrading in Phase 1)** | Fixed bare-array contract bug; Phase 1 adds PPID, start time, exe path, owner, pagination, process tree, app grouping & baselines |
+| Distributed RIO Node Agent (`node_agent/rio_agent.py`) | **Partially Implemented (Upgrading in Phase 2)** | Token auth & heartbeat exist; fixing premature `ONLINE` on registration → `AGENT NOT CONNECTED`; adding machine ID, disk I/O, offline buffer, diagnostics |
+| Databases (PostgreSQL, MySQL, Redis, MongoDB, SQLite) & Network | **Implemented & Tested** | Read-only SQLite verified live; external DBs wait for configured instances; Phase 3 adds MSSQL + plugin registry |
+| Docker & Kubernetes Intelligence | **Implemented (Env-Dependent)** | Graceful `OFFLINE` / `DISCONNECTED` when Docker Desktop VM or cluster unavailable |
+| Prometheus, Loki, Blackbox, Ollama Integrations | **Implemented (Optional Local Stack)** | Real HTTP probes; Blackbox distinguishes `TLS_CERT_VERIFICATION_FAILED`; Ollama falls back deterministically |
+| Predictive Intelligence & `RIO-MAP` | **Partially Implemented (Upgrading in Phase 5)** | Dynamic IQR/MAD, CUSUM, Isolation Forest exist; adding LOF, EWMA, disk/memory exhaustion forecasting & calibrated `RIO-MAP` |
+| Causal Dependency RCA & LangGraph Multi-Agent Core | **Implemented & Tested (Expanding in Phases 6–7)** | NetworkX root-cause ranker + 13 LangGraph agents tested in `test_phase8_9_ml_rca.py` and `test_e2e_pipeline.py` |
+| Autonomous Self-Healing & Compensating Rollback | **Implemented & Tested (Expanding in Phase 8)** | Strict allowlist + human approval + `compensating_rollback()`, `test_phase10_remediation_rollback.py` |
+| Infrastructure Digital Twin & Pre-Remediation What-If | **Partial (`ServiceDependencyMap` UI) → Building in Phase 9** | Dedicated Digital Twin failure propagation & what-if simulator planned in Phase 9 |
+| Cloud (AWS/Azure/GCP), Security (Wazuh/OS Events), Business BI | **Planned (Phases 10–11)** | Connector abstractions, SLO/SLI/error budgets, and executive analytics |
+| Deployment / Portability (`docker-compose`, LITE/STANDARD/FULL) | **Partial → Completing in Phase 12** | Setup/install scripts, agent installer/uninstaller, and full `RIO_*.md` doc suite |

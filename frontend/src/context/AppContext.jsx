@@ -60,13 +60,24 @@ export const AppProvider = ({ children }) => {
     });
 
     refreshIntegrations();
-    return () => unsubscribe();
+    const intTimer = setInterval(refreshIntegrations, 30000);
+    return () => {
+      clearInterval(intTimer);
+      unsubscribe();
+    };
   }, []);
 
   const refreshIntegrations = () => {
     nexusApi.getIntegrationsStatus()
-      .then((res) => setIntegrationsHealth(res.data))
-      .catch((err) => console.debug('Failed to fetch integrations:', err));
+      .then((res) => setIntegrationsHealth(Array.isArray(res.data) ? res.data : []))
+      .catch((err) => {
+        console.debug('Failed to fetch integrations:', err);
+        setTimeout(() => {
+          nexusApi.getIntegrationsStatus()
+            .then((res) => setIntegrationsHealth(Array.isArray(res.data) ? res.data : []))
+            .catch(() => {});
+        }, 4000);
+      });
   };
 
   const loginUser = async (username, password) => {

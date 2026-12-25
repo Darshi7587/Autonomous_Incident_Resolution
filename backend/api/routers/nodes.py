@@ -71,21 +71,21 @@ def register_node(
         node.agent_version = payload.agent_version
         node.is_remote = True
         node.node_token_hash = token_hash
-        node.last_heartbeat = now
-        node.last_seen = now
-        node.status = "ONLINE"
+        node.last_heartbeat = None
+        node.last_seen = None
+        node.status = "AGENT NOT CONNECTED"
     else:
         node = InfrastructureNode(
             name=payload.hostname,
             node_type=payload.node_type,
-            status="ONLINE",
+            status="AGENT NOT CONNECTED",
             ip_address=payload.ip_address,
             os_platform=payload.os_platform,
             agent_version=payload.agent_version,
             is_remote=True,
             node_token_hash=token_hash,
-            last_heartbeat=now,
-            last_seen=now,
+            last_heartbeat=None,
+            last_seen=None,
             metadata_json={"registered_by": current_user.get("username", "admin")}
         )
         db.add(node)
@@ -233,10 +233,13 @@ def list_all_nodes(db: Session = Depends(get_db)):
     result = []
     for n in nodes:
         conn_status = n.status
-        if n.is_remote and n.last_heartbeat:
-            hb = n.last_heartbeat if n.last_heartbeat.tzinfo else n.last_heartbeat.replace(tzinfo=timezone.utc)
-            if hb < hb_cutoff:
-                conn_status = "OFFLINE"
+        if n.is_remote:
+            if not n.last_heartbeat:
+                conn_status = "AGENT NOT CONNECTED"
+            else:
+                hb = n.last_heartbeat if n.last_heartbeat.tzinfo else n.last_heartbeat.replace(tzinfo=timezone.utc)
+                if hb < hb_cutoff:
+                    conn_status = "OFFLINE"
 
         active_cnt = sum(1 for inc in open_incidents if n.name in (inc.affected_resources or []))
         result.append({

@@ -94,6 +94,8 @@ class BlackboxProber:
                 }
         except Exception as e:
             latency_ms = round((time.time() - start) * 1000.0, 2)
+            err_str = str(e)
+            is_tls_err = "CERTIFICATE_VERIFY_FAILED" in err_str or "SSL" in err_str.upper()
             return {
                 "url": url,
                 "status_code": None,
@@ -101,7 +103,8 @@ class BlackboxProber:
                 "dns_resolved": dns_resolved,
                 "resolved_ip": resolved_ip,
                 "ssl_days_remaining": ssl_days_remaining,
+                "tls_verified": False if is_tls_err else None,
                 "is_healthy": False,
-                "error_message": str(e),
+                "error_message": f"TLS Certificate Verification Failed ({err_str[:140]})" if is_tls_err else err_str[:180],
                 "checked_at": datetime.now(timezone.utc).isoformat()
             }

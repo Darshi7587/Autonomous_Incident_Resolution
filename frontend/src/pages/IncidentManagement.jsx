@@ -40,9 +40,19 @@ export default function IncidentManagement() {
   };
 
   useEffect(() => {
-    fetchIncidents();
-    const interval = setInterval(fetchIncidents, 6000);
-    return () => clearInterval(interval);
+    let active = true;
+    let timerId = null;
+    const poll = async () => {
+      await fetchIncidents();
+      if (active) {
+        timerId = setTimeout(poll, 8000);
+      }
+    };
+    poll();
+    return () => {
+      active = false;
+      if (timerId) clearTimeout(timerId);
+    };
   }, [selectedSeverity, selectedStatus, searchQuery]);
 
   useEffect(() => {

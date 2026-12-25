@@ -18,12 +18,16 @@ def get_analytics(db: Session = Depends(get_db)):
     resolved_rows = [inc for inc in all_incidents if inc.status == "RESOLVED"]
     resolved_count = len(resolved_rows)
 
-    # Real MTTD in seconds
+    # Real MTTD in seconds (single grouped SQL query avoids N+1 slowdown)
+    first_alert_map = {
+        row[0]: row[1]
+        for row in db.query(Alert.incident_id, func.min(Alert.timestamp)).filter(Alert.incident_id.isnot(None)).group_by(Alert.incident_id).all()
+    }
     mttd_secs = []
     for inc in all_incidents:
-        first_alert = db.query(Alert).filter(Alert.incident_id == inc.id).order_by(Alert.timestamp.asc()).first()
-        if first_alert and first_alert.timestamp and inc.detection_time:
-            diff = abs((inc.detection_time - first_alert.timestamp).total_seconds())
+        first_ts = first_alert_map.get(inc.id)
+        if first_ts and inc.detection_time:
+            diff = abs((inc.detection_time - first_ts).total_seconds())
             mttd_secs.append(diff)
     avg_mttd_seconds = round(sum(mttd_secs) / len(mttd_secs), 1) if mttd_secs else 0.0
 

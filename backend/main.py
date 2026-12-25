@@ -139,6 +139,11 @@ seed_initial_data = initialize_real_infrastructure
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
+    try:
+        import anyio
+        anyio.to_thread.current_default_thread_limiter().total_tokens = 100
+    except Exception:
+        pass
     logger.info("Initializing NEXUS AI Operational Core...")
     init_db()
     initialize_real_infrastructure()

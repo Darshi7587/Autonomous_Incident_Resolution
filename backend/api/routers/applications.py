@@ -24,7 +24,7 @@ async def list_processes(
 ):
     """Retrieve live running OS applications and processes (non-surveillance metrics only)."""
     if refresh and (not node_name or node_name == process_monitor.host_name):
-        await asyncio.to_thread(process_monitor.collect_local_processes, 500, 2.0)
+        await asyncio.to_thread(process_monitor.collect_local_processes, 500, 8.0)
     procs = process_monitor.get_processes(
         node_name=node_name, search=search, sort_by=sort_by, limit=limit,
         status_filter=status, min_memory_mb=min_memory_mb, offset=offset

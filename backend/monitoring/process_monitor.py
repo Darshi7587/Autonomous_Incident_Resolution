@@ -51,14 +51,15 @@ class ApplicationProcessMonitor:
             ppid = proc.ppid()
         except Exception:
             pass
-        try:
-            exe_path = proc.exe()
-        except Exception:
-            pass
-        try:
-            username = proc.username()
-        except Exception:
-            pass
+        if pid > 100:
+            try:
+                exe_path = proc.exe()
+            except Exception:
+                pass
+            try:
+                username = proc.username()
+            except Exception:
+                pass
         meta = {
             "create_time": c_time,
             "start_time": datetime.fromtimestamp(c_time, tz=timezone.utc).isoformat(),

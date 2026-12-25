@@ -31,9 +31,9 @@ class DockerClient:
         try:
             import docker
             if self.base_url:
-                self._client = docker.DockerClient(base_url=self.base_url)
+                self._client = docker.DockerClient(base_url=self.base_url, timeout=2)
             else:
-                self._client = docker.from_env()
+                self._client = docker.from_env(timeout=2)
         except Exception as e:
             logger.debug(f"Docker Python SDK unavailable ({e}); CLI fallback available: {bool(self._cli_path)}")
             self._client = None
@@ -79,7 +79,7 @@ class DockerClient:
             ok = False
             if self._client is not None:
                 try:
-                    ok = bool(await asyncio.to_thread(self._client.ping))
+                    ok = bool(await asyncio.wait_for(asyncio.to_thread(self._client.ping), timeout=2.0))
                 except Exception:
                     ok = False
             if not ok:

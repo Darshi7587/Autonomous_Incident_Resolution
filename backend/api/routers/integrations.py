@@ -89,12 +89,12 @@ async def get_integrations_status(db: Session = Depends(get_db)):
 
         async def _guarded(coro, fallback):
             try:
-                return await asyncio.wait_for(coro, timeout=5.0)
+                return await asyncio.wait_for(coro, timeout=3.5)
             except Exception as exc:
-                return {**fallback, "error": str(exc)}
+                return {**fallback, "error": str(exc)} if isinstance(fallback, dict) else fallback
 
-        prom_client = PrometheusClient(base_url=prom_url, timeout=4)
-        loki_client = LokiClient(base_url=loki_url, timeout=4)
+        prom_client = PrometheusClient(base_url=prom_url, timeout=3)
+        loki_client = LokiClient(base_url=loki_url, timeout=3)
 
         prom_health, loki_health, docker_ping, otel_health, bb_health, ollama_health, k8s_health = await asyncio.gather(
             _guarded(prom_client.check_health(retries=1), {"connected": False, "status": "Disconnected", "diagnostic": "Prometheus health probe timed out."}),
@@ -188,14 +188,17 @@ async def get_integrations_status(db: Session = Depends(get_db)):
             }
         ]
 
-        # Persist last health status
+        # Persist last health status only when status changes (avoids unnecessary SQLite write locks)
         now = datetime.now(timezone.utc)
+        changed = False
         for item in items:
             cfg = configs.get(item["id"])
-            if cfg:
+            if cfg and cfg.health_status != item["status"]:
                 cfg.health_status = item["status"]
                 cfg.last_health_check = now
-        db.commit()
+                changed = True
+        if changed:
+            db.commit()
 
         _STATUS_CACHE["ts"] = time.time()
         _STATUS_CACHE["data"] = items

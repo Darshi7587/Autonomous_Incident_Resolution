@@ -32,6 +32,8 @@ class RealTelemetryCollector:
         self._prev_net_ts = time.time()
         self._cached_prom_connected = False
         self._cached_prom_ts = 0.0
+        self._cached_prom_metrics: Dict[str, Any] = {}
+        self._cached_prom_metrics_ts = 0.0
         self._cached_top_procs: List[Dict[str, Any]] = []
         self._cached_top_procs_ts = 0.0
         # Prime psutil cpu_percent so first reading isn't 0.0
@@ -72,25 +74,40 @@ class RealTelemetryCollector:
         self._prev_net = net
         self._prev_net_ts = now
 
-        # Top processes by memory/cpu (cached for 8s to avoid blocking event loop on every poll)
-        if now - self._cached_top_procs_ts > 8.0 or not self._cached_top_procs:
+        # Top processes: reuse process_monitor cache when populated to avoid duplicate 350-proc psutil scans
+        if now - self._cached_top_procs_ts > 12.0 or not self._cached_top_procs:
             try:
-                procs = []
-                for p in psutil.process_iter(["pid", "name", "cpu_percent", "memory_percent"]):
-                    info = p.info
-                    if info.get("name"):
-                        procs.append(info)
-                procs.sort(key=lambda x: (x.get("memory_percent") or 0.0), reverse=True)
-                self._cached_top_procs = [
-                    {
-                        "pid": p["pid"],
-                        "name": p["name"],
-                        "cpu_percent": round(p.get("cpu_percent") or 0.0, 2),
-                        "memory_percent": round(p.get("memory_percent") or 0.0, 2)
-                    }
-                    for p in procs[:8]
-                ]
-                self._cached_top_procs_ts = now
+                from backend.monitoring.process_monitor import process_monitor
+                cached_list = process_monitor.latest_processes.get(process_monitor.host_name)
+                if cached_list:
+                    sorted_cached = sorted(cached_list, key=lambda x: (x.get("memory_percent") or 0.0), reverse=True)
+                    self._cached_top_procs = [
+                        {
+                            "pid": p["pid"],
+                            "name": p["process_name"],
+                            "cpu_percent": round(p.get("cpu_percent") or 0.0, 2),
+                            "memory_percent": round(p.get("memory_percent") or 0.0, 2)
+                        }
+                        for p in sorted_cached[:8]
+                    ]
+                    self._cached_top_procs_ts = now
+                else:
+                    procs = []
+                    for p in psutil.process_iter(["pid", "name", "cpu_percent", "memory_percent"]):
+                        info = p.info
+                        if info.get("name"):
+                            procs.append(info)
+                    procs.sort(key=lambda x: (x.get("memory_percent") or 0.0), reverse=True)
+                    self._cached_top_procs = [
+                        {
+                            "pid": p["pid"],
+                            "name": p["name"],
+                            "cpu_percent": round(p.get("cpu_percent") or 0.0, 2),
+                            "memory_percent": round(p.get("memory_percent") or 0.0, 2)
+                        }
+                        for p in procs[:8]
+                    ]
+                    self._cached_top_procs_ts = now
             except Exception:
                 pass
         top_processes = self._cached_top_procs
@@ -132,7 +149,10 @@ class RealTelemetryCollector:
         prom_lat = None
 
         if prom_connected:
-            sys_m = await self.prom_client.get_system_metrics()
+            if now_ts - self._cached_prom_metrics_ts > 15.0:
+                self._cached_prom_metrics = await self.prom_client.get_system_metrics(skip_health_check=True)
+                self._cached_prom_metrics_ts = now_ts
+            sys_m = self._cached_prom_metrics
             prom_cpu = self._extract_scalar(sys_m.get("host_cpu_utilization"))
             prom_mem = self._extract_scalar(sys_m.get("host_memory_utilization"))
             prom_err = self._extract_scalar(sys_m.get("http_error_rate"))

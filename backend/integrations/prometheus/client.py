@@ -194,15 +194,16 @@ class PrometheusClient:
             "diagnostic": f"Cannot reach Prometheus at {self.base_url} (configured: {self.configured_url}): {last_err}"
         }
 
-    async def get_system_metrics(self) -> Dict[str, Any]:
+    async def get_system_metrics(self, skip_health_check: bool = False) -> Dict[str, Any]:
         """
         Gathers comprehensive telemetry across host and containers concurrently.
         Queries CPU, Memory, Disk, Network, and application metrics.
         """
         import asyncio
-        health = await self.check_health()
-        if not health.get("connected"):
-            return {}
+        if not skip_health_check:
+            health = await self.check_health()
+            if not health.get("connected"):
+                return {}
 
         queries = {
             "host_cpu_utilization": "100 - (avg(irate(node_cpu_seconds_total{mode='idle'}[1m])) * 100)",

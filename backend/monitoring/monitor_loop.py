@@ -67,22 +67,23 @@ class ContinuousMonitorLoop:
                         live_telemetry_store.flush_spans_to_db(db)
                 await asyncio.to_thread(_flush_spans)
 
-                # Collect live host OS processes & check watched critical apps off the asyncio event loop
-                await asyncio.to_thread(process_monitor.collect_local_processes, 500)
-                crashed_apps = await asyncio.to_thread(process_monitor.check_watched_applications, host_name)
-                for app_c in crashed_apps:
-                    await self._handle_anomalies(
-                        target=app_c["process_name"],
-                        snapshot={"source": "ProcessMonitor"},
-                        detected_anomalies=[{
-                            "type": "APPLICATION_PROCESS_CRASHED",
-                            "metric": "process_liveness",
-                            "value": 0.0,
-                            "baseline_value": 1.0,
-                            "severity": "CRITICAL"
-                        }],
-                        orchestrator=orchestrator
-                    )
+                # Collect live host OS processes & check watched apps every 3rd cycle (~15s) to keep GIL/event-loop responsive
+                if self._cycle_count == 1 or self._cycle_count % 3 == 0:
+                    await asyncio.to_thread(process_monitor.collect_local_processes, 500, 12.0)
+                    crashed_apps = await asyncio.to_thread(process_monitor.check_watched_applications, host_name)
+                    for app_c in crashed_apps:
+                        await self._handle_anomalies(
+                            target=app_c["process_name"],
+                            snapshot={"source": "ProcessMonitor"},
+                            detected_anomalies=[{
+                                "type": "APPLICATION_PROCESS_CRASHED",
+                                "metric": "process_liveness",
+                                "value": 0.0,
+                                "baseline_value": 1.0,
+                                "severity": "CRITICAL"
+                            }],
+                            orchestrator=orchestrator
+                        )
 
                 # Broadcast real telemetry tick to connected WebSocket clients and EventBus
                 await event_bus.publish("telemetry_tick", {
@@ -219,9 +220,42 @@ class ContinuousMonitorLoop:
     async def _probe_endpoints_and_sync_nodes(self, host_name: str, snapshot: dict, orchestrator):
         failed_probes = []
         offline_nodes = []
+        failed_dbs = []
         now = datetime.now(timezone.utc)
         hb_cutoff = now - timedelta(seconds=settings.NODE_HEARTBEAT_TIMEOUT_SECONDS)
 
+        # Phase 1: Snapshot endpoints & DB specs quickly (NO network awaits inside SQLite transaction!)
+        with SessionLocal() as db:
+            endpoint_specs = [(ep.id, ep.name, ep.url) for ep in db.query(MonitoredEndpoint).all()]
+            db_specs = [
+                (dbt.id, dbt.name, dbt.db_type, dbt.host, dbt.port, dbt.db_name, dbt.username, dbt.password_env_var, dbt.file_path)
+                for dbt in db.query(DatabaseTarget).all()
+            ]
+
+        # Phase 2: Execute HTTP & database probes concurrently OUTSIDE DB lock
+        async def _probe_ep(ep_id, ep_name, ep_url):
+            probe = await telemetry_collector.blackbox_prober.probe_http(ep_url, timeout=3.0)
+            return (ep_id, ep_name, ep_url, probe)
+
+        async def _probe_db(spec):
+            dbt_id, dbt_name, db_type, host, port, db_name, username, pwd_var, file_path = spec
+            pwd = os.environ.get(pwd_var) if pwd_var else None
+            d_res = await asyncio.to_thread(
+                db_monitor.probe_target,
+                db_type=db_type,
+                host=host,
+                port=port,
+                db_name=db_name,
+                username=username,
+                password=pwd,
+                file_path=file_path
+            )
+            return (dbt_id, dbt_name, db_type, d_res)
+
+        ep_results = await asyncio.gather(*[_probe_ep(*sp) for sp in endpoint_specs], return_exceptions=True) if endpoint_specs else []
+        db_results = await asyncio.gather(*[_probe_db(sp) for sp in db_specs], return_exceptions=True) if db_specs else []
+
+        # Phase 3: Persist updated node, endpoint, and DB states in a sub-5ms SQLite transaction
         with SessionLocal() as db:
             host_node = db.query(InfrastructureNode).filter(InfrastructureNode.name == host_name).first()
             if host_node:
@@ -244,7 +278,6 @@ class ContinuousMonitorLoop:
                 timestamp=now
             ))
 
-            # Detect connection loss on registered remote RIO Node Agents
             remote_nodes = db.query(InfrastructureNode).filter(InfrastructureNode.is_remote == True).all()
             for rn in remote_nodes:
                 if rn.last_heartbeat:
@@ -253,9 +286,14 @@ class ContinuousMonitorLoop:
                         rn.status = "OFFLINE"
                         offline_nodes.append(rn.name)
 
-            endpoints = db.query(MonitoredEndpoint).all()
-            for ep in endpoints:
-                probe = await telemetry_collector.blackbox_prober.probe_http(ep.url, timeout=3.0)
+            ep_by_id = {ep.id: ep for ep in db.query(MonitoredEndpoint).all()}
+            for res in ep_results:
+                if isinstance(res, Exception):
+                    continue
+                ep_id, ep_name, ep_url, probe = res
+                ep = ep_by_id.get(ep_id)
+                if not ep:
+                    continue
                 ep.last_status_code = probe.get("status_code")
                 ep.last_latency_ms = probe.get("latency_ms")
                 ep.ssl_days_remaining = probe.get("ssl_days_remaining")
@@ -263,24 +301,17 @@ class ContinuousMonitorLoop:
                 ep.is_healthy = probe.get("is_healthy", False)
                 ep.error_message = probe.get("error_message")
                 ep.last_checked = now
-
                 if not ep.is_healthy:
-                    failed_probes.append((ep.name, ep.url, ep.last_status_code, ep.error_message, ep.last_latency_ms))
+                    failed_probes.append((ep_name, ep_url, ep.last_status_code, ep.error_message, ep.last_latency_ms))
 
-            # Probe registered DatabaseTargets (read-only) off the asyncio event loop
-            failed_dbs = []
-            for dbt in db.query(DatabaseTarget).all():
-                pwd = os.environ.get(dbt.password_env_var) if dbt.password_env_var else None
-                d_res = await asyncio.to_thread(
-                    db_monitor.probe_target,
-                    db_type=dbt.db_type,
-                    host=dbt.host,
-                    port=dbt.port,
-                    db_name=dbt.db_name,
-                    username=dbt.username,
-                    password=pwd,
-                    file_path=dbt.file_path
-                )
+            dbt_by_id = {dbt.id: dbt for dbt in db.query(DatabaseTarget).all()}
+            for res in db_results:
+                if isinstance(res, Exception):
+                    continue
+                dbt_id, dbt_name, db_type, d_res = res
+                dbt = dbt_by_id.get(dbt_id)
+                if not dbt:
+                    continue
                 dbt.status = d_res.get("status", "UNKNOWN")
                 dbt.latency_ms = d_res.get("latency_ms")
                 dbt.active_connections = d_res.get("active_connections")
@@ -290,7 +321,7 @@ class ContinuousMonitorLoop:
                 dbt.details_json = d_res.get("details") or ({"error": d_res.get("error")} if d_res.get("error") else {})
                 dbt.last_checked = now
                 if not d_res.get("available"):
-                    failed_dbs.append((dbt.name, dbt.db_type, d_res.get("error", "Unavailable")))
+                    failed_dbs.append((dbt_name, db_type, d_res.get("error", "Unavailable")))
             db.commit()
 
         for node_name in offline_nodes:
